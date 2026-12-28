@@ -257,10 +257,12 @@ namespace C2M2.NeuronalDynamics.Simulation
                 {
                     //tmp[0] is current synaptic state, and tmp[1] is previous synaptic state
                     tmp = SynapseCurrentFunction(newVal, newVal.Item1.currentModel.Value);
+                    // Isyn is associated with the postsynaptic neuron, therefore we add the synaptic current to the postsynaptic neuron at the vertex where the synapse is located
                     Isyn[0][newVal.Item2.FocusVert] += tmp[0];
                     Isyn[1][newVal.Item2.FocusVert] += tmp[1];
                     // we have the neuron ID, the vertex ID on that neuron, and the current coming from that vertex
-                    newVal.Item2.currentIsyn = new List<double> {newVal.Item1.simulation.simID, newVal.Item1.FocusVert, tmp[0]};
+                    // newVal.Item2.currentIsyn = new List<double> {newVal.Item1.simulation.simID, newVal.Item1.FocusVert, tmp[0]};
+                    newVal.Item1.currentIsyn[newVal.Item2] = tmp[0];
                     // compute surface area at postsynaptic location and scale for timestepping use
                     surfaceArea[newVal.Item2.FocusVert] = 1 / (cap * 2 * System.Math.PI * Neuron.nodes[newVal.Item2.FocusVert].NodeRadius * Neuron.TargetEdgeLength * 1e-12);
                 }  
@@ -300,8 +302,14 @@ namespace C2M2.NeuronalDynamics.Simulation
             }
 
             //Adds the synaptic currents for the current and previous timesteps
-            Icurrs.Add(model.getModelCurrent(presynVoltage, GetSimulationTime(), newVal.Item1.ActivationTime));
-            Icurrs.Add(model.getModelCurrent(presynVoltagePrev, GetSimulationTime() - timeStep, newVal.Item1.ActivationTime));
+            // The current depends on the postsynaptic voltage; the presynaptic voltage only triggers activation
+            Synapse post = newVal.Item2;
+            double postsynVoltage = post.simulation.Get1DValues()[post.FocusVert];
+            double postsynVoltagePrev = ((SparseSolverTestv1)post.simulation).getUpre()[post.FocusVert];
+
+            // Models return outward current; the solver adds inward current
+            Icurrs.Add(-model.getModelCurrent(postsynVoltage, GetSimulationTime(), newVal.Item1.ActivationTime));
+            Icurrs.Add(-model.getModelCurrent(postsynVoltagePrev, GetSimulationTime() - timeStep, newVal.Item1.ActivationTime));
 
 
             return Icurrs;

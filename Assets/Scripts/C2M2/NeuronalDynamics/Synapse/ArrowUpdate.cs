@@ -324,9 +324,12 @@ public class ArrowUpdate : MonoBehaviour
         var emissionModule = particleSystem.emission;
         var main = particleSystem.main;
 
-        if (pre.FocusVert == post.currentIsyn[1] && pre.simulation.simID == post.currentIsyn[0])
+        // if (pre.FocusVert == post.currentIsyn[1] && pre.simulation.simID == post.currentIsyn[0])
+        // {
+        //     float iSyn = (float)post.currentIsyn[2];
+        if (pre.currentIsyn.TryGetValue(post, out double iSynD))
         {
-            float iSyn = (float)post.currentIsyn[2];
+            float iSyn = (float)iSynD;
             float iMax = (float)post.currentModel.Value.getImax();
             //This routine calculates the emissions rate as a function of the Isyn
             float EmMax = 300f; // Constant for emissions rate

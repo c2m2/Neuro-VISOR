@@ -94,9 +94,10 @@ namespace C2M2.NeuronalDynamics.Interaction.UI
                 : null;
             if (synapseManager != null)
             {
-                for (int i = synapseManager.synapses.Count - 1; i >= 0; i--)
+                // One DeleteSyn can remove several pairs that share a synapse
+                while (synapseManager.synapses.Count > 0)
                 {
-                    synapseManager.DeleteSyn(synapseManager.synapses[i].Item1);
+                    synapseManager.DeleteSyn(synapseManager.synapses[synapseManager.synapses.Count - 1].Item1);
                 }
             }
 

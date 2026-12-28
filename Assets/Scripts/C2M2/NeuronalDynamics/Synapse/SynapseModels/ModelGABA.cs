@@ -23,7 +23,7 @@ public class ModelGABA : ISynapseModel
         modelName = "GABA";
         Erev = -0.065;           // (Volts) Reversal potential of GABA synapses, stated on page 9 of Rothman's paper
         taud = 15.0e-3;           // (Seconds) decay constant from function, found in figure 2 of Rothman's Paper
-         g = -25.0e-9;               // (Siemens) -25 nano Siemens was chosen because it produces a noticeable post synaptic supressive response
+         g = 25.0e-9;                // (Siemens) 25 nano Siemens was chosen because it produces a noticeable post synaptic supressive response
                                         // when coupled with the NMDA synapse, while still requiring multiple synapses to produce a 
                                         // post-synaptic action potential
                                         // Each synapse has ~50 receptors of -20 pS each, each arrow is a cluster of 25 synapses

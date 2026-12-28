@@ -12,7 +12,7 @@ namespace C2M2
         {
             public int synVert;
             public int simID;
-            public ISynapseModel model;
+            public string modelName; // JsonUtility cannot serialize an interface field
         }
 
         public SynData[] syns;

@@ -205,10 +205,10 @@ namespace C2M2
                     {
                         synD.syns[j * 2].synVert = synM.synapses[j].Item1.FocusVert;
                         synD.syns[j * 2].simID = synM.synapses[j].Item1.simulation.simID;
-                        synD.syns[j * 2].model = synM.synapses[j].Item1.currentModel.Value;
+                        synD.syns[j * 2].modelName = synM.synapses[j].Item1.currentModel.Value.getModelName();
                         synD.syns[(j * 2) + 1].synVert = synM.synapses[j].Item2.FocusVert;
                         synD.syns[(j * 2) + 1].simID = synM.synapses[j].Item2.simulation.simID;
-                        synD.syns[(j * 2) + 1].model = synM.synapses[j].Item2.currentModel.Value;
+                        synD.syns[(j * 2) + 1].modelName = synM.synapses[j].Item2.currentModel.Value.getModelName();
                     }
                 }
                 string jSon = JsonUtility.ToJson(synD);
@@ -371,22 +371,31 @@ namespace C2M2
                 synD = JsonUtility.FromJson<SynapseData>(json[i]);
                 synM = gm.simulationManager.synapseManager;
 
+                // entries are saved as (pre, post), and a synapse shared by several pairs appears once per pair
+                var placed = new System.Collections.Generic.Dictionary<(int, int), Synapse>();
+                var ends = new Synapse[synD.syns.Length];
                 for (int j = 0; j < synD.syns.Length; j++)
                 {
-                    Synapse syn;
-                    NDSimulation ndsim = null;
-                    foreach (NDSimulation sim in gm.activeSims)
+                    var saved = synD.syns[j];
+                    var key = (saved.simID, saved.synVert);
+                    if (!placed.TryGetValue(key, out ends[j]))
                     {
-                        if (sim.simID == synD.syns[j].simID)
+                        NDSimulation ndsim = null;
+                        foreach (NDSimulation sim in gm.activeSims)
                         {
-                            ndsim = sim;
-                            break;
+                            if (sim.simID == saved.simID)
+                            {
+                                ndsim = sim;
+                                break;
+                            }
                         }
+                        Synapse syn = Instantiate(GameManager.instance.synapseManagerPrefab.GetComponent<SynapseManager>().synapsePrefab, ndsim.transform).GetComponentInChildren<Synapse>();
+                        syn.AttachToSimulation(ndsim, saved.synVert);
+                        syn.SwitchModel(saved.modelName);
+                        placed[key] = ends[j] = syn;
                     }
-                    syn = Instantiate(GameManager.instance.synapseManagerPrefab.GetComponent<SynapseManager>().synapsePrefab, ndsim.transform).GetComponentInChildren<Synapse>();
-                    syn.AttachToSimulation(ndsim, synD.syns[j].synVert);
-                    syn.SwitchModel(synD.syns[j].model);
                 }
+                for (int j = 0; j + 1 < ends.Length; j += 2) synM.RestorePair(ends[j], ends[j + 1]);
 
                 finishedLoading = true; // this is for ChangeGradient
                 gm.Loading = false;

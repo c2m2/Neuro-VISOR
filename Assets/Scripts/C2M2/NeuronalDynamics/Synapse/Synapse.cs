@@ -28,7 +28,8 @@ public class Synapse : NDInteractables
 
     public double ActivationTime { get; set; }
 
-    public List<double> currentIsyn = new List<double>();
+    // public List<double> currentIsyn = new List<double>();
+    public System.Collections.Concurrent.ConcurrentDictionary<Synapse, double> currentIsyn = new System.Collections.Concurrent.ConcurrentDictionary<Synapse, double>();
 
 
     //public double ts { get; set; } = 0;
@@ -109,15 +110,11 @@ public class Synapse : NDInteractables
         // Change model 
         if (SynapseManager.HoldCount >= SynapseManager.ChangeCount && SynapseManager.HoldCount <= SynapseManager.DestroyCount)
         {
-            //Implements the circularly linked list 
-            if (currentModel.Value.Equals(modelList.Last.Value)) {
-                SynapseManager.ChangeModel(SynapseManager.FindSelectedSyn(this), modelList.First.Value);
-                currentModel = modelList.First;     //Resets to the first model in the linked list
-            }
-            else {
-                SynapseManager.ChangeModel(SynapseManager.FindSelectedSyn(this), currentModel.Next.Value);
-                currentModel = currentModel.Next;   //Iterates through the linked list
-            }
+            //Implements the circularly linked list
+            // Take the next model before ChangeModel, which may already switch this synapse
+            var next = currentModel.Next ?? modelList.First;
+            SynapseManager.ChangeModel(SynapseManager.FindSelectedSyn(this), next.Value);
+            currentModel = next;    // still needed for a synapse that is not yet paired
             Debug.Log("Current Model: " + currentModel.Value);
         }
         // Delete synapse
@@ -136,6 +133,11 @@ public class Synapse : NDInteractables
     {
         currentModel = modelList.Find(model);
         SetToModeMaterial();
+    }
+
+    public void SwitchModel(string modelName)
+    {
+        SwitchModel(modelArray.First(m => m.getModelName() == modelName));
     }
 
     public void SetPrePlace()

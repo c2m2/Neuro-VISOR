@@ -127,6 +127,8 @@ public class SynapseManager : NDInteractablesManager<Synapse>
         {
             foreach ((Synapse, Synapse) pair in pairs)
             {
+                pair.Item1.currentIsyn.TryRemove(pair.Item2, out _);
+                
                 Destroy(pair.Item1.gameObject);
                 Destroy(pair.Item2.gameObject);
                 lock (synapseLock)
@@ -181,6 +183,20 @@ public class SynapseManager : NDInteractablesManager<Synapse>
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// Re-creates a saved (pre, post) pair and its arrow
+    /// </summary>
+    public void RestorePair(Synapse pre, Synapse post)
+    {
+        pre.ActivationTime = post.ActivationTime = ComputeInitialActivationTime(pre);
+        lock (synapseLock)
+        {
+            synapses.Add((pre, post));
+        }
+        PrePlaceCheck(pre);
+        PlaceArrow();
     }
 
     /// <summary>
