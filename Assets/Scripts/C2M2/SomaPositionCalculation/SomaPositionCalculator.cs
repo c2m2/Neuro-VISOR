@@ -304,7 +304,7 @@ namespace C2M2.SomaPositionCalculation
         */
         private static void SavePointsToFile(List<Vector3> points, string fileName)
         {
-            string folderPath = Path.Combine(Application.dataPath, "UnitSpherePoints");
+            string folderPath = Path.Combine(Application.streamingAssetsPath, "UnitSpherePoints");
             Directory.CreateDirectory(folderPath);
 
             string filePath = Path.Combine(folderPath, fileName);
@@ -330,8 +330,8 @@ namespace C2M2.SomaPositionCalculation
         */
         private static List<Vector3> LoadPointsFromFile(string fileName)
         {
-            // Construct full path to the file in the "Assets/UnitSpherePoints" folder
-            string folderPath = Path.Combine(Application.dataPath, "UnitSpherePoints");
+            // Construct full path to the file in the "StreamingAssets/UnitSpherePoints" folder, which Unity copies into builds
+            string folderPath = Path.Combine(Application.streamingAssetsPath, "UnitSpherePoints");
             string filePath = Path.Combine(folderPath, fileName);
 
             List<Vector3> points = new List<Vector3>();
