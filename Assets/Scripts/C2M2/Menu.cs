@@ -1,10 +1,9 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
 using TMPro;
-using System.Linq;
 
 namespace C2M2
 {
@@ -12,7 +11,6 @@ namespace C2M2
     using NeuronalDynamics.Simulation;
     using NeuronalDynamics.Interaction;
     using NeuronalDynamics.Interaction.UI;
-
 
     /// <summary>
     /// Provides Save and Load functionality for cells
@@ -38,7 +36,6 @@ namespace C2M2
         public int gradientIndex = 0;
         public bool loading = false;
         public bool finishedLoading = false;
-        
 
         // camera transform
         [System.Serializable]
@@ -71,7 +68,6 @@ namespace C2M2
         // Graph manager
         private NDGraphManager graphM = null;
 
-        
         void Awake()
         {
             path = Application.dataPath + "/";
@@ -125,7 +121,7 @@ namespace C2M2
                 SparseSolverTestv1 s = (SparseSolverTestv1)gm.activeSims[0];
 
                 // save current time step
-                CurrentTimeStep t = new CurrentTimeStep(s.curentTimeStep);
+                CurrentTimeStep t = new CurrentTimeStep(s.currentTimeStep);
                 string sCurrT = JsonUtility.ToJson(t);
                 sw.Write(sCurrT + ";");
 
@@ -143,34 +139,17 @@ namespace C2M2
                     data = new CellData();
 
                     data.U = sim.Get1DValues(); // voltage at every node
+                    data.M = sim.getM(); // M vector
+                    data.N = sim.getN(); // N vector
+                    data.H = sim.getH(); // H vector
+
                     data.Upre = sim.getUpre(); // Upre vector
+                    data.Mpre = sim.getMpre(); // Mpre vector
+                    data.Npre = sim.getNpre(); // Npre vector
+                    data.Hpre = sim.getHpre(); // Hpre vector
 
-                    // Gating Variable Vectors
-                    var curr = sim.getCurrentStates();
-                    var prev = sim.getPreviousStates();
-
-                    var gatingVariableList = new List<CellData.GatingVariableData>();
-                    foreach (var kvp in curr)
-                    {
-                        gatingVariableList.Add(new CellData.GatingVariableData {
-                            name     = kvp.Key,
-                            current  = kvp.Value,
-                            previous = prev[kvp.Key],    // lookup by the same key
-                        });
-                    }
-
-                    data.gates = gatingVariableList.ToArray();
-
-                    // Save active ion channels
-                    var channelList = new List<CellData.ChannelData>();
-                    foreach (var channel in sim.ionChannels) {
-                        bool active = sim.activeIonChannels.Contains(channel);
-                        channelList.Add(new CellData.ChannelData{ 
-                            name = channel.Name,
-                            isActive = active
-                        });
-                    }
-                    data.channels = channelList.ToArray();
+                    data.gates = sim.getGates();
+                    data.channels = sim.getChannels();
 
                     data.simID = sim.simID;
                     data.pos = sim.transform.position;
@@ -229,10 +208,10 @@ namespace C2M2
                     {
                         synD.syns[j * 2].synVert = synM.synapses[j].Item1.FocusVert;
                         synD.syns[j * 2].simID = synM.synapses[j].Item1.simulation.simID;
-                        // synD.syns[j * 2].model = synM.synapses[j].Item1.currentModel;
+                        synD.syns[j * 2].modelName = synM.synapses[j].Item1.currentModel.Value.getModelName();
                         synD.syns[(j * 2) + 1].synVert = synM.synapses[j].Item2.FocusVert;
                         synD.syns[(j * 2) + 1].simID = synM.synapses[j].Item2.simulation.simID;
-                        // synD.syns[(j * 2) + 1].model = synM.synapses[j].Item2.currentModel;
+                        synD.syns[(j * 2) + 1].modelName = synM.synapses[j].Item2.currentModel.Value.getModelName();
                     }
                 }
                 string jSon = JsonUtility.ToJson(synD);
@@ -301,7 +280,6 @@ namespace C2M2
 
                 int ID = 0; // this will be the current ID when placing a new cell after loading
 
-
                 for (; i <= limit; i++)
                 {
                     // retrieve saved data
@@ -313,23 +291,18 @@ namespace C2M2
 
                     // restore vectors
                     gm.U = data.U;
+                    gm.M = data.M;
+                    gm.N = data.N;
+                    gm.H = data.H;
+
                     gm.Upre = data.Upre;
-
-                    // Build Gating Variables and Ion Channels
-
-                    var currStates  = new Dictionary<string,double[]>();
-                    var prevStates = new Dictionary<string,double[]>();
-
-                    foreach(var g in data.gates) {
-                        currStates[g.name] = g.current;
-                        prevStates[g.name] = g.previous;
-                    }
-
-                    gm.currentStates = currStates;
-                    gm.previousStates = prevStates;
+                    gm.Mpre = data.Mpre;
+                    gm.Npre = data.Npre;
+                    gm.Hpre = data.Hpre;
+                    gm.gates = data.gates;
+                    gm.channels = data.channels;
 
                     GameObject go;
-
                     try
                     {
                         go = loader.Load(new RaycastHit()); // load the cell
@@ -345,19 +318,8 @@ namespace C2M2
                         finishedLoading = true;
                         return false;
                     }
-                    
-                    SparseSolverTestv1 sim = go.GetComponent<SparseSolverTestv1>();
 
-                    // 1) initialize ion channels (so sim.ionChannels is populated)
-                    sim.InitializeIonChannel();  
-                    // 2) clear active channels then enable/disable each one according to what was saved
-                    sim.activeIonChannels.Clear();
-                    // Load Ion Channels 
-                    foreach (var cd in data.channels) {
-                        // find the matching IonChannel object
-                        var match = sim.ionChannels.FirstOrDefault(ch => ch.Name == cd.name);
-                        if (match != null && cd.isActive) sim.activeIonChannels.Add(match);
-                    }
+                    SparseSolverTestv1 sim = go.GetComponent<SparseSolverTestv1>();
 
                     // restore cell ID
                     sim.simID = data.simID;
@@ -371,7 +333,7 @@ namespace C2M2
                     NeuronClampManager clampMng = sim.clampManager;
 
                     // set current time step
-                    sim.curentTimeStep = t.currentTimeStep;
+                    sim.currentTimeStep = t.currentTimeStep;
 
                     // recreate clamps
                     if (data.clamps.Length > 0)
@@ -395,16 +357,12 @@ namespace C2M2
                         for (int j = 0; j < data.graphs.Length; j++)
                         {
                             var graphObj = Instantiate(graphPrefab);
-                            
                             NDLineGraph g = graphObj.GetComponent<NDLineGraph>();
                             g.ndgraph.FocusVert = data.graphs[j].vertex;
                             g.ndgraph.simulation = sim;
                             graphM.graphs.Add(g.ndgraph);
                             foreach (Vector3 v in data.graphs[j].positions)
-                            {
                                 g.positions.Add(v);
-                                
-                            }
                         }
                     }
 
@@ -418,22 +376,31 @@ namespace C2M2
                 synD = JsonUtility.FromJson<SynapseData>(json[i]);
                 synM = gm.simulationManager.synapseManager;
 
+                // entries are saved as (pre, post), and a synapse shared by several pairs appears once per pair
+                var placed = new System.Collections.Generic.Dictionary<(int, int), Synapse>();
+                var ends = new Synapse[synD.syns.Length];
                 for (int j = 0; j < synD.syns.Length; j++)
                 {
-                    Synapse syn;
-                    NDSimulation ndsim = null;
-                    foreach (NDSimulation sim in gm.activeSims)
+                    var saved = synD.syns[j];
+                    var key = (saved.simID, saved.synVert);
+                    if (!placed.TryGetValue(key, out ends[j]))
                     {
-                        if (sim.simID == synD.syns[j].simID)
+                        NDSimulation ndsim = null;
+                        foreach (NDSimulation sim in gm.activeSims)
                         {
-                            ndsim = sim;
-                            break;
+                            if (sim.simID == saved.simID)
+                            {
+                                ndsim = sim;
+                                break;
+                            }
                         }
+                        Synapse syn = Instantiate(GameManager.instance.synapseManagerPrefab.GetComponent<SynapseManager>().synapsePrefab, ndsim.transform).GetComponentInChildren<Synapse>();
+                        syn.AttachToSimulation(ndsim, saved.synVert);
+                        syn.SwitchModel(saved.modelName);
+                        placed[key] = ends[j] = syn;
                     }
-                    syn = Instantiate(GameManager.instance.synapseManagerPrefab.GetComponent<SynapseManager>().synapsePrefab, ndsim.transform).GetComponentInChildren<Synapse>();
-                    syn.AttachToSimulation(ndsim, synD.syns[j].synVert);
-                    // syn.SwitchModel(synD.syns[j].model);
                 }
+                for (int j = 0; j + 1 < ends.Length; j += 2) synM.RestorePair(ends[j], ends[j + 1]);
 
                 finishedLoading = true; // this is for ChangeGradient
                 gm.Loading = false;
@@ -483,6 +450,7 @@ namespace C2M2
 
             LoadButtonVisible(true);
             CloseButtonVisible(false);
+
         }
 
         /// <summary>
@@ -501,12 +469,12 @@ namespace C2M2
                     c.MinimizeBoard(true);
                 }
 
-                if (gm.cellPreviewer != null) gm.cellPreviewer.SetActive(false);
+                if (gm.cellPreviewer != null) gm.cellPreviewer.SetActive(false); 
+                
 
                 SaveButtonVisible(false);
                 LoadButtonVisible(false);
                 CloseButtonVisible(true);
-
                 Transform g = gameObject.transform.GetChild(3);
                 for (int i = 0; i < files.Length; i++)
                 {
@@ -533,7 +501,6 @@ namespace C2M2
 
                 filelist_visible = false;
                 LoadButtonVisible(true);
-
                 // if controlPanel is active unminimize it, otherwise show the cell previewer
                 GameObject controlPanel = GameObject.FindGameObjectWithTag("ControlPanel");
                 if (controlPanel != null)
@@ -543,7 +510,9 @@ namespace C2M2
                     SaveButtonVisible(true);
                 }
                 else
+                {
                     gm.cellPreviewer.SetActive(true);
+                }
             }
 
         }
@@ -568,6 +537,7 @@ namespace C2M2
         {
             GameObject close = gameObject.transform.GetChild(2).gameObject;
             close.SetActive(visible);
+
         }
     }
 }

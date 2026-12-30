@@ -31,10 +31,13 @@ namespace C2M2.Utils
         private int size;
 
         private bool append = false;
+        private bool closed = false;
+        private readonly object fileLock = new object();
      
         
         //Start is called on the frame when a script is enabled just before any of the Update methods are called the first time. This function can be a coroutine.
-        public void Start()
+        // Awake runs inside AddComponent, so the file names exist before the solve thread sees the writer
+        public void Awake()
         {   
             gm = GameManager.instance;
             sim = (SparseSolverTestv1)gm.activeSims[0];
@@ -66,6 +69,9 @@ namespace C2M2.Utils
 
         public void WriteToCSV(float sTime, double [] cellData)
         {
+            lock (fileLock)
+            {
+            if (closed || cellData == null) return;
             Stopwatch stopWatch = new Stopwatch();
             
             stopWatch.Restart();
@@ -105,11 +111,17 @@ namespace C2M2.Utils
                 //UnityEngine.Debug.Log("Update avg: " + (utime/100)+ " M: " + M.Length+ " H " + H.Length+ " N: " + N.Length);
                 UnityEngine.Debug.Log("Write time: " + (wtime));
             }
+            }
             
             
         }
         public void ConvertToCSV()
         {
+            lock (fileLock)
+            {
+            if (closed) return;
+            closed = true;
+            if (!File.Exists(filename)) return;
             stopwatch.Restart();
             using (StreamWriter csvWriter = new StreamWriter(csvFilename))
             {
@@ -141,6 +153,7 @@ namespace C2M2.Utils
             UnityEngine.Debug.Log("Conversion time: "+ ctime);
             //delete the binary version of the file
             File.Delete(filename);
+            }
         }
         
     }

@@ -22,7 +22,6 @@ namespace C2M2.Interaction.UI
             UnityEngine.Debug.Log("In the Write");
             csv = GameManager.instance.activeSims[0].gameObject.AddComponent<CSVWriter>();
             sim = (NDSimulation)GameManager.instance.activeSims[0];
-            sim.solver = (SparseSolverTestv1)gm.activeSims[0];
             sim.csv = csv;
             csv.single = single;
             
@@ -30,9 +29,13 @@ namespace C2M2.Interaction.UI
         }
         public void StopCSV()
         {
-            Destroy(csv);
+            if (GameManager.instance.activeSims.Count == 0) return;
             sim = (NDSimulation)GameManager.instance.activeSims[0];
+            CSVWriter writer = sim.csv;
+            if (writer == null) return;
             sim.csv = null;
+            writer.ConvertToCSV();
+            Destroy(writer);
         }
     }
 

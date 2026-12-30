@@ -1,8 +1,6 @@
 ﻿using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
 using System;
-using SysMath = System.Math;
 using UnityEngine;
 using Vector = MathNet.Numerics.LinearAlgebra.Vector<double>;
 using CSparse.Storage;
@@ -10,6 +8,7 @@ using CSparse.Double.Factorization;
 using CSparse;
 using C2M2.Utils;
 using C2M2.NeuronalDynamics.UGX;
+
 namespace C2M2.NeuronalDynamics.Simulation
 {
     /// <summary>
@@ -65,42 +64,8 @@ namespace C2M2.NeuronalDynamics.Simulation
         /// </summary>
         private double cap = 1.0 * 1.0E-2;
         /// <summary>
-        /// leakConductance is used when setting the target time step. This value is updated in InitializeIonChannel 
-        /// </summary>
-        private double leakConductance = 0.0;
-        /// <summary>
-        /// [S/m2] potassium conductance per unit area, this is the Potassium conductance per unit area, it is used in this term
-        /// \f[\bar{g}_{K}n^4(V-V_k)\f]
-        /// where \f$n\f$ is the state variable, and \f$V_k\f$ is the reversal potential.
-        /// </summary>
-        private double gk = 5.0 * 1.0E1;
-        // private double gk = 36;
-        /// <summary>
-        /// [S/m2] sodium conductance per unit area, this is the Sodium conductance per unit area, it is used in this term
-        /// \f[\bar{g}_{Na}m^3h(V-V_{Na})\f]
-        /// where \f$m,h\f$ are the state variables, and \f$V_{Na}\f$ is the reversal potential for sodium.
-        /// </summary>
-        private double gna = 50.0 * 1.0E1;
-        /// <summary>
-        /// [S/m2] leak conductance per unit area, this is the leak conductance per unit area, it is used in this term
-        /// \f[\bar{g}_{l}(V-V_l)\f]
-        /// \f$V_l\f$ is the leak reversal potential.
-        /// </summary>
-        private double gl = 0.0 * 1.0E1;
-        /// <summary>
-        /// [V] potassium reversal potential
-        /// </summary>
-        private double ek = -90.0 * 1.0E-3;
-        /// <summary>
-        /// [V] sodium reversal potential
-        /// </summary>
-        private double ena = 50.0 * 1.0E-3;
-        /// <summary>
-        /// [V] leak reversal potential
-        /// </summary>
-        private double el = -70.0 * 1.0E-3;
-        /// <summary>
         /// These are the solution vectors for the voltage <code>U</code>
+        /// the state <c>M</c>, state <c>N</c>, and state <c>H</c>
         /// </summary>
         private Vector U;
         /// <summary>
@@ -108,17 +73,27 @@ namespace C2M2.NeuronalDynamics.Simulation
         /// </summary>
         private Vector U_Active;
         /// <summary>
+        /// These are the solution vectors for the voltage <code>U</code>
+        /// the gating variable states at the current and previous time step, keyed by gating variable name (n, m, h, ...)
+        /// </summary>
+        private Dictionary<string, Vector> currentStates, previousStates;
+        /// <summary>
+        /// Every available ion channel; only those with IsActive set take part in the simulation
+        /// </summary>
+        public List<IonChannel> ionChannels { get; private set; }
+        /// <summary>
+        /// This is for the synaptic current. It contains:
+        ///     [0]: The current at the active time step.
+        ///     [1]: The current at the previous time step.
+        /// </summary>
+        private List<Vector> Isyn;
+        /// <summary>
+        /// The spatial scaling at post-synaptic location for time stepping (1/(cap * area))
+        /// </summary>
+        private Vector surfaceArea;
+        /// <summary>
         /// this is for storing previous states
         /// </summary>
-        private Dictionary<string, Vector> currentStates;
-        /// <summary>
-        /// This is for the synaptic current, it is not the current but the SBDF2 explicit component for the additional current term
-        /// </summary>
-        private Vector Isyn;
-        /// <summary>
-        /// this is for storing previous states
-        /// </summary>
-        private Dictionary<string, Vector> previousStates;
         private Vector Upre;
         /// <summary>
         /// This is a vector the Reaction terms
@@ -127,27 +102,16 @@ namespace C2M2.NeuronalDynamics.Simulation
         /// <summary>
         /// This is an array for the right hand side of the problem Ax = b
         /// </summary>
-        private double[] b;            
-        /// <summary>
-        /// Declaration for the list of IonChannels
-        /// </summary>
-        public List<IonChannel> ionChannels;
-        /// <summary>
-        /// Declaration for the list of active IonChannels
-        /// </summary>
-        public List<IonChannel> activeIonChannels;
+        private double[] b;                               
         /// <summary>
         /// Temporary state vector
         /// </summary>
         private Vector tempState;
-        const double R_universal = 8.31431;   // J/(mol*K)
-        const double F_universal = 96485;   // C/mol
 
-        List<double> reactConst;                            //This is for passing the reaction function constants
         List<CoordinateStorage<double>> sparse_stencils;
         CompressedColumnStorage<double> r_csc;              //This is for the rhs sparse matrix
         CompressedColumnStorage<double> l_csc;              //This is for the lhs sparse matrix
-        private SparseLU lu;  
+        private SparseLU SBDF_implicit_decomp;                                //Initialize the LU factorizaation
 
         /// <summary>
         /// Send simulation 1D values, this send the current voltage after the solve runs 1 iteration
@@ -159,7 +123,7 @@ namespace C2M2.NeuronalDynamics.Simulation
             /// this initialize the curVals which will be sent back to the VR simulation
             double[] curVals = null;
             /// check if this beginning of the simulation
-            if (curentTimeStep > -1)
+            if (currentTimeStep > -1)
             {
                 Vector curTimeSlice;
                 lock (visualizationValuesLock)
@@ -174,6 +138,7 @@ namespace C2M2.NeuronalDynamics.Simulation
             }
             return curVals;
         }
+
         /// <summary>
         /// Receive new simulation 1D index/value pairings
         /// Carefully, notice that <c>val</c> needs to be multiplied by 0.001 this is because
@@ -189,7 +154,11 @@ namespace C2M2.NeuronalDynamics.Simulation
                     // perform a rank1 update solve to properly update with added dirichelet boundary conditions
                     // from a raycast, or voltage clamp. This is done because with a voltage clamp you are imposing
                     // a dirichelet B.C. which requires solving an updated diffusion problem with identity rows.
-                    U_Active = Vector.Build.DenseOfVector(DircheletRank1UpdateSolve(newVal));
+                    Vector result = DircheletRank1UpdateSolve(newVal);
+                    lock (visualizationValuesLock)
+                    {
+                        U_Active = Vector.Build.DenseOfVector(result);
+                    }
                 }
             }
         }
@@ -217,15 +186,14 @@ namespace C2M2.NeuronalDynamics.Simulation
             rj = Vector.Build.DenseOfArray(bj);
             rj.At(newVal.Item1, rj[newVal.Item1] - 1);
 
-            lu.Solve(ej.ToArray(), z);
-            lu.Solve(R.ToArray(), y);
+            SBDF_implicit_decomp.Solve(ej.ToArray(), z);
+            SBDF_implicit_decomp.Solve(R.ToArray(), y);
             
             ZZ = Vector.Build.DenseOfArray(z);
             YY = Vector.Build.DenseOfArray(y);
 
             return YY.Add(ZZ.Multiply(rj.DotProduct(YY) / (1 - rj.DotProduct(ZZ))));
         }
-
         /// <summary>
         /// Receives 1D information for synaptic communication
         /// newValues = is a list of (presynapse, postsynapse)
@@ -233,52 +201,25 @@ namespace C2M2.NeuronalDynamics.Simulation
         /// <param name="newValues"></param>
         internal override void SetSynapseCurrent(List<(Synapse,Synapse)> newValues)
         {
+            List<double> tmp = new List<double>();
+
             // iterate through teach (pre,post) synapse pair
             foreach ((Synapse,Synapse) newVal in newValues)
             {
                 if ((newVal.Item1 != null) && (newVal.Item2 != null))
                 {
-                    if (newVal.Item1.FocusVert >= 0 && newVal.Item1.FocusVert < Neuron.nodes.Count && newVal.Item2.FocusVert >= 0 && newVal.Item2.FocusVert < Neuron.nodes.Count)
-                    {
-                        // compute the synaptic current at the postsynapse using an explicity SBDF update
-                        Isyn[newVal.Item2.FocusVert] += SynapseExplicitSBDF(newVal);
-                    }
-                }
+                    //tmp[0] is current synaptic state, and tmp[1] is previous synaptic state
+                    tmp = SynapseCurrentFunction(newVal, newVal.Item1.currentModel.Value);
+                    // Isyn is associated with the postsynaptic neuron, therefore we add the synaptic current to the postsynaptic neuron at the vertex where the synapse is located
+                    Isyn[0][newVal.Item2.FocusVert] += tmp[0];
+                    Isyn[1][newVal.Item2.FocusVert] += tmp[1];
+                    // we have the neuron ID, the vertex ID on that neuron, and the current coming from that vertex
+                    // newVal.Item2.currentIsyn = new List<double> {newVal.Item1.simulation.simID, newVal.Item1.FocusVert, tmp[0]};
+                    newVal.Item1.currentIsyn[newVal.Item2] = tmp[0];
+                    // compute surface area at postsynaptic location and scale for timestepping use
+                    surfaceArea[newVal.Item2.FocusVert] = 1 / (cap * 2 * System.Math.PI * Neuron.nodes[newVal.Item2.FocusVert].NodeRadius * Neuron.TargetEdgeLength * 1e-12);
+                }  
             }
-        }
-                
-        /// <summary>
-        /// This computes the explicit update for the Isynaptic current
-        /// the input is a tuple (presyn, postsyn) = (item1, item2) respectively
-        /// each synapse contains information
-        /// item1.nodeindex = index on the 1d geometry
-        /// item1.voltage = voltage at that node
-        /// </summary>
-        /// <param name="newVal"></param>
-        /// <returns></returns>
-        public double SynapseExplicitSBDF((Synapse, Synapse) newVal)
-        {
-            double area = new double();
-            List<double> Icurrs = new List<double>();
-
-            // compute surface area at postsynaptic location
-            area = 2 * System.Math.PI * Neuron.nodes[newVal.Item2.FocusVert].NodeRadius * Neuron.TargetEdgeLength * 1e-12;
-
-            //Icurrs[0] is current synaptic state, and Icurrs[1] is previous synaptic state
-            Icurrs = SynapseCurrentFunction(newVal, newVal.Item1.currentModel.Value);
-
-            // If the user should use unrealistic biological parameters, this will check the current and set the current appropriately if the current goes beyond
-            // biologically accurate currents
-            // The upper bound has been chosen to be an arbitrarily large value of 30 nano Siemens. Since this is larger than any of the max capacitance for each synapse,
-            // Current should not be greater than this under normal circumstances.
-            if (Double.IsNaN(Icurrs[0]) || Double.IsNaN(Icurrs[1]) || (Icurrs[0] > 30e-9) || (Icurrs[1] > 30e-9))
-            {
-                Debug.Log("CURRENT OUT OF RANGE");
-                Icurrs[0] = 1.0e-16; Icurrs[1] = 0.9e-16;
-            }
-
-            // this is the SBDF calculation using the Icurr of the current state, and Icurr of the previous state
-            return (2.0 / 3.0) * timeStep / (cap * area) * (2.0 * Icurrs[0] - Icurrs[1]);
         }
 
         /// <summary>
@@ -307,44 +248,22 @@ namespace C2M2.NeuronalDynamics.Simulation
             // get the pre-synaptic voltage at current and previous timeStep
             double presynVoltage = newVal.Item1.simulation.Get1DValues()[newVal.Item1.FocusVert];
             double presynVoltagePrev = ((SparseSolverTestv1)newVal.Item1.simulation).getUpre()[newVal.Item1.FocusVert];
-            double voltageThreshold;
 
-            voltageThreshold = 0.038;   //Volts
-
-            //Used to update the activation time of the Synapse. This occurs on the timeStep in which the presynaptic membrane potential
-            //crosses the voltageThreshold
-            if ((presynVoltage >= voltageThreshold) && (presynVoltagePrev < voltageThreshold))
-            { 
-                Debug.Log("Activation Time Updated");
-                newVal.Item1.ActivationTime = GetSimulationTime(); 
+            if (model.isActive(presynVoltage, presynVoltagePrev, GetSimulationTime(), newVal.Item1.ActivationTime))
+            {
+                newVal.Item1.ActivationTime = GetSimulationTime();
             }
 
-            // if the presynapse is below a threshold, then the synapse is INACTIVE
-            if (presynVoltage <= voltageThreshold)
-            {
-                Icurrs = new List<double>
-                {
-                    0.0,    // zero current at postsynapse while INACTIVE
-                    0.0     // zero current at postsynapse while INACTIVE
-                };
-            }
+            //Adds the synaptic currents for the current and previous timesteps
+            // The current depends on the postsynaptic voltage; the presynaptic voltage only triggers activation
+            Synapse post = newVal.Item2;
+            double postsynVoltage = post.simulation.Get1DValues()[post.FocusVert];
+            double postsynVoltagePrev = ((SparseSolverTestv1)post.simulation).getUpre()[post.FocusVert];
 
-            else // if the presynaptic voltage is above threshold, then do not update activation time and compute the new current
-            {
-                //If sufficient time (3.0e-4 sec = 0.3 ms) has passed since the action potential started and the presynaptic membrane potential has remained above the
-                //action potential threshold, then it updates activation to reset the decay of the synaptic current function
-                if (GetSimulationTime() > (newVal.Item1.ActivationTime + 3.0e-4))
-                {
-                    newVal.Item1.ActivationTime = GetSimulationTime();
-                }
+            // Models return outward current; the solver adds inward current
+            Icurrs.Add(-model.getModelCurrent(postsynVoltage, GetSimulationTime(), newVal.Item1.ActivationTime));
+            Icurrs.Add(-model.getModelCurrent(postsynVoltagePrev, GetSimulationTime() - timeStep, newVal.Item1.ActivationTime));
 
-                Icurrs = new List<double>();
-
-                //Adds the synaptic currents for the current and previous timesteps
-                Icurrs.Add(model.getModelCurrent(presynVoltage, GetSimulationTime(), newVal.Item1.ActivationTime));
-                Icurrs.Add(model.getModelCurrent(presynVoltagePrev, GetSimulationTime() - timeStep, newVal.Item1.ActivationTime));
-                }
-            ;
 
             return Icurrs;
         }
@@ -357,11 +276,8 @@ namespace C2M2.NeuronalDynamics.Simulation
         {
             GameManager g = GameManager.instance;
             // if loading, the values from file will be set in BuildVectors and Set1DValues
-            if (!g.Loading) 
-            {
-                InitializeNeuronCell();
-            }
-            else BuildVectors(g.U, g.Upre, g.currentStates, g.previousStates);
+            if (!g.Loading) InitializeNeuronCell();
+            else BuildVectors(g.U, g.M, g.N, g.H, g.Upre, g.Mpre, g.Npre, g.Hpre, g.gates, g.channels);
 
             ///<c>R</c> this is the reaction vector for the reaction solve
             R = Vector.Build.Dense(Neuron.nodes.Count);            
@@ -369,9 +285,8 @@ namespace C2M2.NeuronalDynamics.Simulation
             tempState = Vector.Build.Dense(Neuron.nodes.Count, 0);
 
             /// this sets the target time step size
-            // timeStep = SetTargetTimeStep(cap, 2 * Neuron.MaxRadius, 2 * Neuron.MinRadius, Neuron.TargetEdgeLength, activeIonChannels, res, 1.0);
-            timeStep = SetTargetTimeStep(cap, 2 * Neuron.MaxRadius,2*Neuron.MinRadius, Neuron.TargetEdgeLength, leakConductance, res, 1.0);
-            // UnityEngine.Debug.Log("Target Time Step = " + timeStep);
+            timeStep = SetTargetTimeStep(cap, 2 * Neuron.MaxRadius,2*Neuron.MinRadius, Neuron.TargetEdgeLength, Conductance("Sodium Channel"), Conductance("Potassium Channel"), Conductance("Leakage Channel"), res, 1.0);
+            ///UnityEngine.Debug.Log("Target Time Step = " + timeStep);
 
             ///<c>List<CoordinateStorage<double>> sparse_stencils = makeSparseStencils(Neuron, res, cap, k);</c> Construct sparse RHS and LHS in coordinate storage format, no zeros are stored \n
             /// <c>sparse_stencils</c> this is a list which contains only two matrices the LHS and RHS matrices for the Crank-Nicolson solve
@@ -382,8 +297,7 @@ namespace C2M2.NeuronalDynamics.Simulation
             ///<c>double [] b</c> we define storage for the diffusion solve part
             b = new double[Neuron.nodes.Count];
             ///<c>var lu = SparseLU.Create(l_csc, ColumnOrdering.MinimumDegreeAtA, 0.1);</c> this creates the LU decomposition of the HINES matrix which is defined by <c>l_csc</c>
-            lu = SparseLU.Create(l_csc, ColumnOrdering.MinimumDegreeAtA, 0.1);
-            
+            SBDF_implicit_decomp = SparseLU.Create(l_csc, ColumnOrdering.MinimumDegreeAtA, 0.1);
         }
 
         /// <summary>
@@ -392,41 +306,36 @@ namespace C2M2.NeuronalDynamics.Simulation
         /// is for the reaction terms and state variables
         /// </summary>     
         protected override void SolveStep(int t)
-        {            
-            U_Active.Multiply(4.0 / 3.0, R);
-            R.Add(reactF(activeIonChannels, U_Active, currentStates, cap).Multiply((4.0 / 3.0) * timeStep), R);
-            R.Add(Upre.Multiply(-1.0 / 3.0), R);
-            R.Add(reactF(activeIonChannels, Upre, previousStates, cap).Multiply((-2.0 / 3.0) * timeStep), R);
+        {
+            R = U_Active.Clone();
+            explicitUpdate(R, Upre, reactF(ionChannels, U_Active, currentStates, cap), reactF(ionChannels, Upre, previousStates, cap), timeStep, 1);
 
-            R.Add(Isyn, R);
-            Isyn.Multiply(0.0, Isyn); // reset synaptic source this ensures that when you remove the synapse that Isyn becomes 0; therefore, current is not being sent to postsynapse once synapse is removed
+            var Rsyn = Vector.Build.Dense(Neuron.nodes.Count, 0.0);
+            explicitUpdate(Rsyn, Rsyn, Isyn[0], Isyn[1], timeStep, surfaceArea);
+            // reset synaptic source this ensures that when you remove the synapse that Isyn becomes 0; 
+            // therefore, current is not being sent to postsynapse once synapse is removed
+            Isyn[0].Multiply(0.0, Isyn[0]);
+            Isyn[1].Multiply(0.0, Isyn[1]);
+            surfaceArea.Multiply(0.0, surfaceArea);
+            R.Add(Rsyn, R);
+            SBDF_implicit_decomp.Solve(R.ToArray(), b);
 
-            lu.Solve(R.ToArray(), b);
-
-            foreach (var channel in activeIonChannels)
+            foreach (IonChannel channel in ionChannels)
             {
-                foreach (var gatingVariable in channel.GatingVariables)
+                if (!channel.IsActive) continue;
+                foreach (GatingVariable gate in channel.GatingVariables)
                 {
-                    if (!gatingVariable.IsInstant){
-                        tempState = currentStates[gatingVariable.Name].Clone();
-                        // Use stateexplicitSBDF2 to update the gating variable
-                        stateexplicitSBDF2(
-                            currentStates[gatingVariable.Name],
-                            previousStates[gatingVariable.Name],
-                            fS(currentStates[gatingVariable.Name], gatingVariable.Alpha(U_Active), gatingVariable.Beta(U_Active)),
-                            fS(previousStates[gatingVariable.Name], gatingVariable.Alpha(Upre), gatingVariable.Beta(Upre)), 
-                            timeStep
-                        );
-
-                        // Update previous state for the next time step
-                        previousStates[gatingVariable.Name] = tempState.Clone();
-                    }
+                    if (gate.IsInstant) continue;
+                    Vector state = currentStates[gate.Name], previous = previousStates[gate.Name];
+                    tempState = state.Clone();
+                    explicitUpdate(state, previous, fS(state, gate.Alpha(U_Active), gate.Beta(U_Active), timeStep), fS(previous, gate.Alpha(Upre), gate.Beta(Upre), timeStep), timeStep, 1);
+                    previousStates[gate.Name] = tempState.Clone();
+                    state.Map(x => System.Math.Max(0.0, System.Math.Min(1.0, x)), state);
                 }
             }
-            Upre = U_Active.Clone();
 
+            Upre = U_Active.Clone();
             U_Active.SetSubVector(0, Neuron.nodes.Count, Vector.Build.DenseOfArray(b));
-                       
         }
 
         internal override void SetOutputValues()
@@ -436,6 +345,7 @@ namespace C2M2.NeuronalDynamics.Simulation
         /// This function sets the target time step size, below is the formula for the conduction speed of the action potential (wave speed)
         ///
         /// \f[v = \frac{1}{C}\sqrt{\frac{d}{R_a R_{mem}}}]
+        ///
         /// where
         /// \f[R_{mem} = \frac{1}{g_{Na}m^3 h + g_K n^4}]
         /// 
@@ -464,15 +374,13 @@ namespace C2M2.NeuronalDynamics.Simulation
         /// <param name="res"></param> this is the axial resistance
         /// <param name="Rmemscf"></param> this is membrane resistance scale factor, since this is only a fraction of theoretical maximum
         /// <returns></returns>
-
-        public static double SetTargetTimeStep(double cap, double maxDiameter, double minDiameter, double edgeLength, double gl, double res, double cfl)
+        public static double SetTargetTimeStep(double cap, double maxDiameter, double minDiameter,double edgeLength ,double gna, double gk, double gl, double res, double cfl)
         {
             /// here we set the minimum time step size and maximum time step size
             /// the dtmin is based on prior numerical experiments that revealed that for each refinement level the 
             /// voltage profiles were visually accurate when compared to Yale Neuron for delta t at least 2 microseconds
             /// we want to avoid using dtmin; therefore I compute the upper bound (and lower bound for reference)
-            // double dtmin = 2e-6;
-            // double dtmax = 5.0e-5;
+            //double dtmin = 2e-6;  
             double dtmax = 50e-6;
             double dt;
 
@@ -480,8 +388,8 @@ namespace C2M2.NeuronalDynamics.Simulation
 
             // what happens if the leak conductance is 0
             if (gll == 0.0) { gll = 1.0; }
-            double upper_bound = 100;
-            // double upper_bound = cap * edgeLength*scf * System.Math.Sqrt(res / (gll*minDiameter*scf));
+            
+            double upper_bound = cap * edgeLength*scf * System.Math.Sqrt(res / (gll*minDiameter*scf));
             //double lower_bound = cap * edgeLength*scf * System.Math.Sqrt(res / (gna + gk + gl) * maxDiameter*scf);
             //GameManager.instance.DebugLogSafe("upper_bound = " + upper_bound.ToString());
 
@@ -491,78 +399,56 @@ namespace C2M2.NeuronalDynamics.Simulation
             return dt;       
         }
 
-        public void InitializeIonChannel()
-        {
-            ionChannels = new List<IonChannel>();
-            activeIonChannels = new List<IonChannel>();
-
-            // The following lines are adding all channels from IonChannelModels.cs
-
-            var channelSettings = new Dictionary<string,bool>()
-            {
-                { "Potassium Channel",     true  },
-                { "Sodium Channel",        true  },  // true to activate chanenl in simulation
-                { "Calcium Channel",       false },  // false to deactive channel in simulation
-                { "Leakage Channel",       false },
-                { "Low Threshold Calcium Channel",  false },
-                { "Slow Potassium Channel",         false },
-            };
-
-
-            var channelMethods = typeof(IonChannelModels).GetMethods(BindingFlags.Public | BindingFlags.Static);
-
-            foreach (var method in channelMethods)
-            {
-                if (method.ReturnType == typeof(IonChannel))
-                {
-                    // add all channels to the ion channel list
-                    var channel = (IonChannel)method.Invoke(null, new object[] { Neuron.nodes.Count });
-                    ionChannels.Add(channel);
-                    
-                    // add active channels to the simulation
-                    if (channelSettings.TryGetValue(channel.Name, out bool enabled) && enabled)
-                    {
-                        activeIonChannels.Add(channel);
-                        // Update leakConductance for timestep
-                        if (channel.Name.Contains("Leak")) leakConductance = channel.Conductance;
-                    }
-
-                }
-            }
-        }
-
         /// <summary>
-        /// This function initializes the voltage vector <c>U</c> and the state vectors of gating variables
+        /// This function initializes the voltage vector <c>U</c> and the state vectors
+        /// <c>M</c>, <c>N</c>, and <c>H</c> \n
         /// The input <c>Neuron.vertCount</c> is the vertex count of the neuron geometry \n
         /// <c>U</c> is initialized to 0 [V] for the entire cell \n
-        /// Gating variables are initialized to their initial probabilities
+        /// <c>M</c> is initialized to \f$m_i\f$ which is set by <c>mi</c> \n
+        /// <c>N</c> is initialized to \f$n_i\f$ which is set by <c>ni</c> \n
+        /// <c>H</c> is initialized to \f$h_i\f$ which is set by <c>hi</c>
         /// </summary>
         private void InitializeNeuronCell()
         {
             lock (visualizationValuesLock)
             {
-                U = Vector.Build.Dense(Neuron.nodes.Count, 0.0); // Here is where initial voltage is set, i.e. -0.07 implies a start voltage of -70 mV for all vectors
+                U = Vector.Build.Dense(Neuron.nodes.Count, -70.0 * 1.0E-3);
                 U_Active = U.Clone();
             }
             Upre = U_Active.Clone();
-            Isyn = Vector.Build.Dense(Neuron.nodes.Count, 0.0);
 
-            // Initialize ion channels
-            InitializeIonChannel();
+            InitializeIonChannels();
 
+            Isyn = new List<Vector>();
+            for (int i = 0; i < 2; i++)
+            {
+                // Create a dense vector for each node
+                var synVector = Vector.Build.Dense(Neuron.nodes.Count, 0.0);
+                Isyn.Add(synVector);
+            }
+            surfaceArea = Vector.Build.Dense(Neuron.nodes.Count, 0.0);
+
+            // Set color bar range directly on ColorLUT to bypass serialized field defaults
+            ColorLUT.GlobalMin = -0.07f;   // -100 mV
+            ColorLUT.GlobalMax = 0.05f;   //   50 mV
+        }
+        /// <summary>
+        /// Creates every ion channel and the initial state of each of its gating variables
+        /// </summary>
+        private void InitializeIonChannels()
+        {
+            ionChannels = IonChannelModels.All(Neuron.nodes.Count);
             currentStates = new Dictionary<string, Vector>();
             previousStates = new Dictionary<string, Vector>();
-
-            foreach (var channel in activeIonChannels)
+            foreach (GatingVariable gate in ionChannels.SelectMany(c => c.GatingVariables))
             {
-                foreach (var gatingVariable in channel.GatingVariables)
-                {
-                    // Use the probability from the gating variable to initialize current and previous states
-                    currentStates[gatingVariable.Name] = Vector.Build.Dense(Neuron.nodes.Count, gatingVariable.Probability);
-                    previousStates[gatingVariable.Name] = currentStates[gatingVariable.Name].Clone();
-                }
+                currentStates[gate.Name] = gate.CurrentState.Clone();
+                previousStates[gate.Name] = gate.PreviousState.Clone();
             }
         }
+
+        private double Conductance(string name) => ionChannels.First(c => c.Name == name).Conductance;
+
         /// <summary>
         /// This is for constructing the lhs and rhs of system matrix \n
         /// This will construct a HINES matrix (symmetric), it should be tridiagonal with some off
@@ -653,55 +539,41 @@ namespace C2M2.NeuronalDynamics.Simulation
         }
 
         /// <summary>
-        /// This is the reaction term of the HH equation which is defined by
-        /// \f[ r(V):=-\frac{\bar{g}_{K}}{C}n^4(V-V_k)-\frac{\bar{g}_{Na}}{C}m^3h(V-V_{Na})-\frac{\bar{g}_l}{C}(V-V_l) \f]
+        /// This is the reaction term, the negative sum over active channels of g * (gates) * (V - E), divided by capacitance
         /// </summary>
-        /// <param name="reactConst"></param> these are the conductances and reversal potentials defined by <c>List<double> reactConst = new List<double> { gk, gna, gl, ek, ena, el };</c>
-        /// <param name="V"></param> this is the voltage vector
-        /// <param name="activeIonChannels"></param> this is the list of ion channels active in the simulation
-        /// <param name="gatingStates"></param> this is the list of state vectors for all gating variables
-        /// <param name="cap"></param> this is the capacitance
-        /// <returns></returns>
-
-        private static Vector reactF(List<IonChannel> activeIonChannels, Vector V, Dictionary<string, Vector> gatingStates, double cap)
+        private static Vector reactF(List<IonChannel> channels, Vector V, Dictionary<string, Vector> states, double cap)
         {
             Vector output = Vector.Build.Dense(V.Count, 0.0);
-            
-            foreach (var channel in activeIonChannels)
+            foreach (IonChannel channel in channels)
             {
-
+                if (!channel.IsActive) continue;
                 Vector prod = Vector.Build.Dense(V.Count, 1.0);
-                // Only apply leak current directly
-                if (channel.Name.Contains("Leak"))
+                foreach (GatingVariable gate in channel.GatingVariables)
                 {
-                    output.Add((V.Subtract(channel.ReversalPotential)).Multiply(channel.Conductance), output);
+                    Vector state = gate.IsInstant ? gate.Alpha(V) : states[gate.Name];
+                    prod = state.PointwisePower(gate.Exponent).PointwiseMultiply(prod);
                 }
-                else
-                {
-                    foreach (var gatingVariable in channel.GatingVariables)
-                    {
-                        Vector state = gatingStates[gatingVariable.Name];
-                        // Adding a state to Gating Variables specifically for Low Threshold Calcium From Pospischil_Minimal_HH_2008.
-                        // A better solution may be available. For my current use case this is sufficient.
-                        if (gatingVariable.IsInstant) {
-                            state = gatingVariable.Alpha(V);
-                        }
-                        // Calculate contribution for this channel and gating variable
-                        prod.SetSubVector(0, V.Count, state.PointwisePower(gatingVariable.Exponent).PointwiseMultiply(prod));
-                    }
-                    prod.SetSubVector(0, V.Count, (V.Subtract(channel.ReversalPotential)).PointwiseMultiply(prod));
-                    output.Add(prod.Multiply(channel.Conductance), output);
-                }
-
+                prod = (V.Subtract(channel.ReversalPotential)).PointwiseMultiply(prod);
+                output.Add(prod.Multiply(channel.Conductance), output);
             }
             output.Multiply(-1.0 / cap, output);
             return output;
         }
 
-        private void stateexplicitSBDF2(Vector S, Vector Spre, Vector F, Vector Fpre, double dt)
+        private void explicitUpdate(Vector S, Vector Spre, Vector F, Vector Fpre, double dt, Vector scale)
         {
-            S.Add(F.Multiply(dt), S); S.Multiply(4.0 / 3.0, S);
-            S.Add(Spre.Multiply(-1.0 / 3.0), S); S.Add(Fpre.Multiply(-2.0 * dt / 3.0), S);
+            S.Add(F.PointwiseMultiply(scale.Multiply(dt)), S);
+            S.Multiply(4.0 / 3.0, S);
+            S.Add(Spre.Multiply(-1.0 / 3.0), S);
+            S.Add(Fpre.PointwiseMultiply(scale.Multiply(-2.0 * dt / 3.0)), S);
+        }
+        
+        private void explicitUpdate(Vector S, Vector Spre, Vector F, Vector Fpre, double dt, double scale)
+        {
+            S.Add(F.Multiply(dt * scale), S); 
+            S.Multiply(4.0 / 3.0, S);
+            S.Add(Spre.Multiply(-1.0 / 3.0), S); 
+            S.Add(Fpre.Multiply(-2.0 * dt * scale / 3.0), S);
         }
 
         /// <summary>
@@ -712,45 +584,83 @@ namespace C2M2.NeuronalDynamics.Simulation
         /// <param name="b"></param> this is the rate vector
         /// <param name="S"></param> this is the current vector of state S for the geometry
         /// <returns>f(V,N)</returns> the function returns the right hand side of the state N ODE.
-        private static Vector fS(Vector S, Vector a, Vector b) { return a.PointwiseMultiply(1 - S) - b.PointwiseMultiply(S); }
+        private static Vector fS(Vector S, Vector a, Vector b, double dt) 
+        {
+            var fac = (a + b).Map(v => ScalingFactor(v, dt));
+
+            var aScaled = a.PointwiseMultiply(fac);
+            var bScaled = b.PointwiseMultiply(fac);
+            return aScaled.PointwiseMultiply(1 - S) - bScaled.PointwiseMultiply(S);
+        }
+        private static double ScalingFactor(double v, double dt)
+        {
+            if (System.Math.Abs(v) < 1.0E-10)
+                return 1.0;
+            return System.Math.Max(dt / v, 1.0);
+        }
        
         // used by save/load functions in Menu.cs
-
-        // Returns a map from each gating-variable name to its current values [V.Count]
-        // returns kvp (key-value pair)
-        public Dictionary<string, double[]> getCurrentStates() { 
-            return currentStates.ToDictionary(
-                kvp => kvp.Key, kvp => kvp.Value.AsArray()
-            );
-        }
-
-        // Returns a map from each gating-variable name to its current values [V.Count]
-        // returns kvp (key-value pair)
-        public Dictionary<string, double[]> getPreviousStates() { 
-            return previousStates.ToDictionary(
-                kvp => kvp.Key, kvp => kvp.Value.AsArray()
-            );
-        }
+        public double[] getM() { return currentStates["m"].AsArray(); }
+        public double[] getN() { return currentStates["n"].AsArray(); }
+        public double[] getH() { return currentStates["h"].AsArray(); }
 
         public double[] getUpre() { return Upre.AsArray(); }
-        public void BuildVectors(double[] u, double[] upre, 
-        Dictionary<string, double[]> currStates, Dictionary<string, double[]> prevStates)
+        public double[] getMpre() { return previousStates["m"].AsArray(); }
+        public double[] getNpre() { return previousStates["n"].AsArray(); }
+        public double[] getHpre() { return previousStates["h"].AsArray(); }
+
+        public CellData.GatingVariableData[] getGates()
+        {
+            return currentStates.Select(kvp => new CellData.GatingVariableData
+                { name = kvp.Key, current = kvp.Value.AsArray(), previous = previousStates[kvp.Key].AsArray() }).ToArray();
+        }
+        public CellData.ChannelData[] getChannels()
+        {
+            return ionChannels.Select(c => new CellData.ChannelData { name = c.Name, isActive = c.IsActive }).ToArray();
+        }
+
+        public void BuildVectors(double[] u, double[] m, double[] n, double[] h,
+                                    double[] upre, double[] mpre, double[] npre, double[] hpre,
+                                    CellData.GatingVariableData[] gates, CellData.ChannelData[] channels)
         {
             lock (visualizationValuesLock) U = Vector.Build.DenseOfArray(u);
             lock (visualizationValuesLock) U_Active = U.Clone();
             Upre = Vector.Build.DenseOfArray(upre);
 
-            // convert every double[] -> Vector<double> 
+            InitializeIonChannels();
+            currentStates["m"] = Vector.Build.DenseOfArray(m);
+            currentStates["n"] = Vector.Build.DenseOfArray(n);
+            currentStates["h"] = Vector.Build.DenseOfArray(h);
+            previousStates["m"] = Vector.Build.DenseOfArray(mpre);
+            previousStates["n"] = Vector.Build.DenseOfArray(npre);
+            previousStates["h"] = Vector.Build.DenseOfArray(hpre);
 
-            currentStates  = currStates.ToDictionary(
-                         kvp => kvp.Key,
-                         kvp => Vector.Build.DenseOfArray(kvp.Value));
+            // files saved before ion channels were added have neither of these
+            if (gates != null)
+            {
+                foreach (CellData.GatingVariableData gate in gates)
+                {
+                    currentStates[gate.name] = Vector.Build.DenseOfArray(gate.current);
+                    previousStates[gate.name] = Vector.Build.DenseOfArray(gate.previous);
+                }
+            }
+            if (channels != null)
+            {
+                foreach (CellData.ChannelData saved in channels)
+                {
+                    IonChannel channel = ionChannels.FirstOrDefault(c => c.Name == saved.name);
+                    if (channel != null) channel.IsActive = saved.isActive;
+                }
+            }
 
-            previousStates = prevStates.ToDictionary(
-                         kvp => kvp.Key,
-                         kvp => Vector.Build.DenseOfArray(kvp.Value));
-
-            Isyn = Vector.Build.Dense(Neuron.nodes.Count, 0.0); // will have to save/load
+            Isyn = new List<Vector>();
+            for (int i = 0; i < 2; i++)
+            {
+                // Create a dense vector for each node
+                var synVector = Vector.Build.Dense(Neuron.nodes.Count, 0.0);
+                Isyn.Add(synVector);
+            }
+            surfaceArea = Vector.Build.Dense(Neuron.nodes.Count, 0.0);
         }
     }
 }

@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using UnityEngine;
 using C2M2;
 using C2M2.Simulation;
@@ -14,6 +14,18 @@ public class SynapseManager : NDInteractablesManager<Synapse>
     public float placementTimestamp;
     public Synapse synapseInProgress = null; //Contains presynapse when a presynapse has been placed but no post synapse
     public List<(Synapse, Synapse)> synapses = new List<(Synapse, Synapse)>(); //pre (Item1) and post (Item2) synapses
+    public readonly object synapseLock = new object();
+
+    /// <summary>
+    /// Returns a thread-safe snapshot of the synapses list for iteration on the solver thread
+    /// </summary>
+    public List<(Synapse, Synapse)> GetSynapsesSnapshot()
+    {
+        lock (synapseLock)
+        {
+            return new List<(Synapse, Synapse)>(synapses);
+        }
+    }
 
     public override GameObject IdentifyBuildPrefab(NDSimulation sim, int index)
     {
@@ -27,12 +39,17 @@ public class SynapseManager : NDInteractablesManager<Synapse>
 
     private void OnDestroy()
     {
-        foreach ((Synapse, Synapse) synapsePair in synapses)
+        if (GameManager.isQuitting) return;
+
+        lock (synapseLock)
         {
-            Destroy(synapsePair.Item1);
-            Destroy(synapsePair.Item2);
+            foreach ((Synapse, Synapse) synapsePair in synapses)
+            {
+                Destroy(synapsePair.Item1);
+                Destroy(synapsePair.Item2);
+            }
+            synapses.Clear();
         }
-        synapses.Clear();
     }
     
     // Returns the synapse object corresponding to the currently selected synapse 
@@ -52,23 +69,33 @@ public class SynapseManager : NDInteractablesManager<Synapse>
         return null;
     }
 
+    private static double ComputeInitialActivationTime(Synapse syn)
+    {
+        return double.NegativeInfinity;
+    }
+
     /// <summary>
     /// Handles synapse placement
     /// </summary>
     /// <param name="placedSynapse"></param>
     public void SynapticPlacement(Synapse placedSynapse)
     {
-        if (synapseInProgress == null) //Pre Synapse
+        if (synapseInProgress == null) // Pre Synapse
         {
-            Synapse prePlaced = placedSynapse.Clone();
-            prePlaced.SetPrePlace();
-            synapseInProgress = prePlaced;
+            //Synapse prePlaced = placedSynapse.Clone();
+            placedSynapse.SetPrePlace();
+            placedSynapse.ActivationTime = ComputeInitialActivationTime(placedSynapse);
+            synapseInProgress = placedSynapse;
             placementTimestamp = Time.time;
         }
-        else //Post Synapse
+        else // Post Synapse
         {
-            Synapse postPlaced = placedSynapse.Clone();
-            synapses.Add((synapseInProgress, postPlaced));
+            //Synapse postPlaced = placedSynapse.Clone();
+            placedSynapse.ActivationTime = synapseInProgress.ActivationTime; // keep the pair consistent
+            lock (synapseLock)
+            {
+                synapses.Add((synapseInProgress, placedSynapse));
+            }
             PrePlaceCheck(synapseInProgress);
             synapseInProgress = null;
 
@@ -95,13 +122,19 @@ public class SynapseManager : NDInteractablesManager<Synapse>
 
     public bool DeleteSyn(Synapse syn)
     {
-        if (FindSynapsePair(syn) != null)
+        var pairs = FindSynapsePair(syn);
+        if (pairs != null)
         {
-            foreach ((Synapse, Synapse) pair in FindSynapsePair(syn))
+            foreach ((Synapse, Synapse) pair in pairs)
             {
+                pair.Item1.currentIsyn.TryRemove(pair.Item2, out _);
+                
                 Destroy(pair.Item1.gameObject);
                 Destroy(pair.Item2.gameObject);
-                synapses.Remove(pair);
+                lock (synapseLock)
+                {
+                    synapses.Remove(pair);
+                }
             }
             return true;
         }
@@ -112,20 +145,21 @@ public class SynapseManager : NDInteractablesManager<Synapse>
                 Destroy(syn.gameObject);
             }
             return false;
-        } 
+        }
     }
 
     // Handles assignment of PrePlaceMaterial on Synapses that don't yet have an endpoint
     public bool PrePlaceCheck(Synapse syn)
     {
-        if (FindSynapsePair(syn) == null)
+        var pairs = FindSynapsePair(syn);
+        if (pairs == null)
         {
             syn.SetPrePlace();
             return true;
         }
-        else if (FindSynapsePair(syn) != null)
+        else
         {
-            foreach ((Synapse, Synapse) pair in FindSynapsePair(syn))
+            foreach ((Synapse, Synapse) pair in pairs)
             {
                 pair.Item1.SetToModeMaterial();
                 pair.Item2.SetToModeMaterial();
@@ -152,6 +186,20 @@ public class SynapseManager : NDInteractablesManager<Synapse>
     }
 
     /// <summary>
+    /// Re-creates a saved (pre, post) pair and its arrow
+    /// </summary>
+    public void RestorePair(Synapse pre, Synapse post)
+    {
+        pre.ActivationTime = post.ActivationTime = ComputeInitialActivationTime(pre);
+        lock (synapseLock)
+        {
+            synapses.Add((pre, post));
+        }
+        PrePlaceCheck(pre);
+        PlaceArrow();
+    }
+
+    /// <summary>
     /// This creates an arrow prefab that points the pre-synapse to the post-synapse
     /// </summary>
     private void PlaceArrow()
@@ -159,33 +207,20 @@ public class SynapseManager : NDInteractablesManager<Synapse>
         GameObject arrowHead;
         Transform preSynapse = synapses[synapses.Count - 1].Item1.transform;
         Transform postSynapse = synapses[synapses.Count - 1].Item2.transform;
-        
+
         Synapse pre = synapses[synapses.Count - 1].Item1;
         Synapse post = synapses[synapses.Count - 1].Item2;
 
-
         // Create a new arrow in 3D space
         arrowHead = Instantiate(arrowPrefab, new Vector3(0, 0, 0), Quaternion.identity) as GameObject;
-        /* Use Vector3 lerp so the position does not set it to the middle of the pre synapse but rather in the middle of both the pre-synapse and post-synapse*/
-        arrowHead.transform.position = Vector3.Lerp(preSynapse.position, postSynapse.position, 0.5f);
-        arrowHead.transform.LookAt(postSynapse.position);
-        // Adjust the z scale of the arrow so we can point correctly to the post-synapse
-        // We can calculate this by the distance of the two synapses
-        arrowHead.transform.localScale = new Vector3(preSynapse.lossyScale.x / 4, preSynapse.lossyScale.x / 4, Vector3.Distance(preSynapse.position, postSynapse.position));
-        arrowHead.transform.SetParent(preSynapse);
 
+        ArrowUpdate arrowUpdate = arrowHead.GetComponent<ArrowUpdate>();
         // Add the method to update arrows when user moves the neurons
-        arrowHead.AddComponent<ArrowUpdate>();
-        arrowHead.GetComponent<ArrowUpdate>().preSynapse = preSynapse;
-        arrowHead.GetComponent<ArrowUpdate>().postSynapse = postSynapse;
-        
+        arrowUpdate.preSynapse = preSynapse;
+        arrowUpdate.postSynapse = postSynapse;
         // Assign current synapses to fields of ArrowUpdate to ensure color changes with synapse model
-        arrowHead.GetComponent<ArrowUpdate>().pre = pre;
-        arrowHead.GetComponent<ArrowUpdate>().post = post;
-
-        //Handles changing the label of the synapse arrow
-        TextMeshPro textField = arrowHead.GetComponentInChildren<TextMeshPro>();
-        arrowHead.GetComponent<ArrowUpdate>().nameField = textField;
+        arrowUpdate.pre = pre;
+        arrowUpdate.post = post;
     }
 
     /// <summary>

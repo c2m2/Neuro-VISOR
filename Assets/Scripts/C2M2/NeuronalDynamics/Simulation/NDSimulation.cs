@@ -31,8 +31,6 @@ namespace C2M2.NeuronalDynamics.Simulation {
         public CharacteristicDistance characteristicDistance {get; set; } = null;
         public new NDSimulationManager Manager { get { return GameManager.instance.simulationManager; } }
         private double visualInflation = 1;
-        public CSVWriter csv = null;
-        public SparseSolverTestv1 solver = null;
         public double VisualInflation
         {
             get { return visualInflation; }
@@ -109,7 +107,7 @@ namespace C2M2.NeuronalDynamics.Simulation {
         /// <summary>
         /// Includes info like cell species, strain, and archive
         /// </summary>
-        public VrnReader.MetaInfo MetaInfo { get { return (VrnReader.MetaInfo)vrnReader.GetMetaInfo(); } }
+        public VrnReader.MetaInfo MetaInfo { get { return (VrnReader.MetaInfo)VrnReader.GetMetaInfo(); } }
 
         private Grid grid1D = null;
         public Grid Grid1D
@@ -181,10 +179,6 @@ namespace C2M2.NeuronalDynamics.Simulation {
                 }
                 return mapping;
             }
-            set
-            {
-                mapping = (MappingInfo)MapUtils.BuildMap(Grid1D, Grid2D);
-            }
         }
 
         void ShowInfoPanel(bool show, RaycastHit hit)
@@ -228,22 +222,26 @@ namespace C2M2.NeuronalDynamics.Simulation {
                     }
                 }
 
-                /// Apply synapse values, if there are any synapses
-                if (Manager.synapseManager.synapses.Count > 0)
+                //Checks if there are currently any synapses by using the list kept in synapseManager
+                // Use a snapshot to avoid concurrent modification from main thread
+                List<(Synapse, Synapse)> synapseSnapshot = Manager.synapseManager.GetSynapsesSnapshot();
+                if (synapseSnapshot.Count > 0)
                 {
+                    //Creates a list of (Synapse, Synapse) pairs to keep track of corresponding pre- and post-synapses
+                    //Note: a Synapse refers to the prefab Synapse, a type of marker attached to a node when it is either the pre- or post- synaptic node
                     List<(Synapse, Synapse)> synapses = new List<(Synapse, Synapse)>(); //pre (Item1) and post (Item2) synapses
-                    
-                    // Gather a list of each synapse with their post on the current sim
-                    foreach ((Synapse, Synapse) syn in Manager.synapseManager.synapses)
+
+                    // Iterates through the snapshot of synapse pairs
+                    // Checks if the neuron attached to this simulation class contains any post-synapse nodes
+                    foreach ((Synapse, Synapse) syn in synapseSnapshot)
                     {
                         Synapse preSynapse = syn.Item1;
                         Synapse postSynapse = syn.Item2;
+
                         if (this == postSynapse.simulation)
                         {
-                            // Set the synapse voltage to what the voltage is at the 1D vertex
-                            preSynapse.ActivationTime = 0.0;
-                            postSynapse.ActivationTime = 0.0;
-
+                            //After the foreach loop, the synapses list will contain a list of all the synapses with a post-synaptic side on the
+                            //current neuron, which this simulation is attached to
                             synapses.Add((preSynapse, postSynapse));
                         }
                     }
@@ -358,26 +356,16 @@ namespace C2M2.NeuronalDynamics.Simulation {
         /// Requires derived classes to know how to make available one value for each 1D vertex
         /// </summary>
         /// <returns></returns>
-        public abstract double[] Get1DValues ();
-         protected override async void WriteCSV()
-        {   
-            
-            if (csv != null)
-            {
-                csv.WriteToCSV(1000 * GetSimulationTime(), Get1DValues());
-            }
-        }
+        public abstract double[] Get1DValues();
 
-        public bool convert = false;
-
-        protected override async void StopCSV()
+        /// <summary>
+        /// Set while a recording is in progress
+        /// </summary>
+        public C2M2.Utils.CSVWriter csv = null;
+        protected override void RecordStep()
         {
-            if (convert == true)
-            {   convert = false;
-                csv.ConvertToCSV();
-                csv = null;
-
-            }
+            var writer = csv;
+            if ((object)writer != null) writer.WriteToCSV(1000 * GetSimulationTime(), Get1DValues());
         }
         protected override void OnAwakePre()
         {

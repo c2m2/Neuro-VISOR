@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Vector = MathNet.Numerics.LinearAlgebra.Vector<double>;
 using MathNet.Numerics.LinearAlgebra;
 
@@ -14,166 +15,45 @@ namespace C2M2.NeuronalDynamics.Simulation
         /// gK = 5.0e1, eK = -90e-3
         /// Rate equations taken from Pospischil et al., 2008
         /// </summary>
+        /// <summary>
+        /// [V] threshold voltage for the sodium and potassium rate functions
+        /// </summary>
+        private static readonly double Vt = -50.0 * 1.0E-3;
+
+        /// <summary>
+        /// Every available channel. Sodium, potassium and leak are active; the others start switched off.
+        /// </summary>
+        public static List<IonChannel> All(int nodeCount)
+        {
+            var channels = new List<IonChannel>
+            {
+                PotassiumChannel(nodeCount), SodiumChannel(nodeCount), LeakageChannel(nodeCount),
+                CalciumChannel(nodeCount), LowThresholdCalciumChannel(nodeCount), SlowPotassiumChannel(nodeCount)
+            };
+            for (int i = 3; i < channels.Count; i++) channels[i].Deactivate();
+            return channels;
+        }
+
         public static IonChannel PotassiumChannel(int nodeCount)
         {
-            /// <summary>
-            /// [S/m2] potassium conductance per unit area, this is the Potassium conductance per unit area, it is used in this term
-            /// ḡKd n^4 (V − ek)
-            /// where n is the state variable, and ek is the reversal potential.
-            /// </summary>
-            double gk = 5.0 * 1.0E1;
-            /// <summary>
-            /// [V] potassium reversal potential
-            /// </summary>
-            double ek = -90.0 * 1.0E-3;
-            /// <summary>
-            /// [V] voltage threshold
-            /// </summary>
-            double vT = 0.0 * 1.0E-3;
-            /// Declare new ion channel, "potassiumChannel"
-            IonChannel potassiumChannel = new IonChannel("Potassium Channel", gk, ek);
-            /// <summary>
-            /// This is \f$\alpha_n\f$ rate function, the rate functions take the form of
-            /// αn = −0.032(V − VT −15) / exp[−(V − VT − 15)/5] − 1
-            /// </summary>
-            /// <param name="voltage"></param> this is the input voltage
-            /// <returns>alpha_n</returns> this function returns the rate at the given voltage
-            Func<Vector, Vector> alpha_n = voltage =>
-            {
-                var Vin = voltage.Clone();
-                Vin.Multiply(1.0E3, Vin); 
-                return (1.0E3) * (0.032) * (15.0 + vT - Vin).PointwiseDivide(((15.0 + vT - Vin) / 5.0).PointwiseExp() - 1.0);
-            };
-            /// <summary>
-            /// This is \f$\beta_n\f$ rate function, the rate functions take the form of
-            /// βn = 0.5 exp[−(V − VT − 10)/40],
-            /// </summary>
-            /// <param name="voltage"></param> this is the input voltage
-            /// <returns>beta_n</returns> this function returns the rate at the given voltage
-            Func<Vector, Vector> beta_n = voltage =>
-            {
-                var Vin = voltage.Clone();
-                // Convert voltage from [V] to [mV]
-                Vin.Multiply(1.0E3, Vin);
-                return (1.0E3) * (0.5) * ((10.0 + vT - Vin) / 40.0).PointwiseExp();
-            };
-            /// Format for returning gating variables
-            /// new GatingVariable("variable name", alpha_function, beta_function, exponenet, initial probability, nodeCount)
-            potassiumChannel.AddGatingVariable(
-                new GatingVariable("n", alpha_n, beta_n, 4, 0.0376969, nodeCount)
-            );
-            return potassiumChannel;
+            var channel = new IonChannel("Potassium Channel", 6.0 * 1.0E1, -90.0 * 1.0E-3);
+            channel.AddGatingVariable(new GatingVariable("n", an, bn, 4, 0.0009648121738618698, nodeCount));
+            return channel;
         }
 
-        /// <summary>
-        /// Sodium Channel
-        /// gNa = 50.0e1, eNa = 50.0e-3
-        /// Rate equations taken from Pospischil et al., 2008
-        /// </summary>
         public static IonChannel SodiumChannel(int nodeCount)
         {
-            /// <summary>
-            /// [S/m2] sodium conductance per unit area, this is the Sodium conductance per unit area, it is used in this term
-            /// INa = ḡNa m^3h (V − enaa)
-            /// where \f$m,h\f$ are the state variables, and \f$V_{Na}\f$ is the reversal potential for sodium.
-            /// </summary>
-            double gna = 50.0 * 1.0E1;
-            /// <summary>
-            /// [V] sodium reversal potential
-            /// </summary>
-            double ena = 50.0 * 1.0E-3;
-            /// <summary>
-            /// [V] voltage threshold
-            /// </summary>
-            double vT = 0.0 * 1.0E-3;
-            /// Declaration of new ion channel sodiumChannel.
-            /// Declared with the struct: (Name, Coductance, Reversal)
-            IonChannel sodiumChannel = new IonChannel("Sodium Channel", gna, ena);
-            /// <summary>
-            /// This is \f$\alpha_m\f$ rate function, the rate functions take the form of
-            /// αm = −0.32(V − VT −13) / exp[−(V − VT − 13)/4] − 1
-            /// </summary>
-            /// <param name="voltage"></param> this is the input voltage
-            /// <returns>alpha_m</returns> this function returns the rate at the given voltage
-            Func<Vector, Vector> alpha_m = voltage =>
-            {
-                var Vin = voltage.Clone();
-                Vin.Multiply(1.0E3, Vin);
-                return (1.0E3) * (0.32) * (13.0 + vT - Vin).PointwiseDivide(((13.0 + vT - Vin) / 4.0).PointwiseExp() - 1.0);
-            };
-            /// <summary>
-            /// This is \f$\beta_m\f$ rate function, the rate functions take the form of
-            /// βm = 0.28(V − VT −40) / exp[(V − VT − 40)/5] − 1
-            /// </summary>
-            /// <param name="voltage"></param> this is the input voltage
-            /// <returns>beta_m</returns> this function returns the rate at the given voltage
-            Func<Vector, Vector> beta_m = voltage =>
-            {
-                var Vin = voltage.Clone();
-                Vin.Multiply(1.0E3, Vin);
-                return (1.0E3) * (0.28) * (Vin - vT - 40.0).PointwiseDivide(((Vin - vT - 40.0) / 5.0).PointwiseExp() - 1.0);
-            };
-            /// <summary>
-            /// This is \f$\alpha_h\f$ rate function, the rate functions take the form of
-            /// αh = 0.128 exp[−(V − VT − 17)/18]
-            /// </summary>
-            /// <param name="voltage"></param> this is the input voltage
-            /// <returns>alpha_h</returns> this function returns the rate at the given voltage
-            Func<Vector, Vector> alpha_h = voltage =>
-            {
-                var Vin = voltage.Clone();
-                Vin.Multiply(1.0E3, Vin);
-                return (1.0E3) * (0.128) * ((17.0 + vT - Vin) / 18.0).PointwiseExp();
-            };
-            /// <summary>
-            /// This is \f$\beta_h\f$ rate function, the rate functions take the form of
-            /// βh=4 / 1 + exp[−(V − VT − 40)/5]
-            /// </summary>
-            /// <param name="voltage"></param> this is the input voltage
-            /// <returns>beta_h</returns> this function returns the rate at the given voltage
-            Func<Vector, Vector> beta_h = voltage =>
-            {
-                var Vin = voltage.Clone();
-                Vin.Multiply(1.0E3, Vin);
-                return (1.0E3) * 4.0 / (((40.0 + vT - Vin) / 5.0).PointwiseExp() + 1.0);
-            };
-            /// Format for returning gating variables
-            /// new GatingVariable("variable name", alpha_function, beta_function, exponenet, initial probability, nodeCount)
-            sodiumChannel.AddGatingVariable(
-                new GatingVariable("m", alpha_m, beta_m, 3, 0.0147567, nodeCount)
-            );
-            sodiumChannel.AddGatingVariable(
-                new GatingVariable("h", alpha_h, beta_h, 1, 0.9959410, nodeCount)
-            );
-
-            return sodiumChannel;
+            var channel = new IonChannel("Sodium Channel", 56.0 * 1.0E1, 50.0 * 1.0E-3);
+            channel.AddGatingVariable(new GatingVariable("m", am, bm, 3, 0.00016423459289788037, nodeCount));
+            channel.AddGatingVariable(new GatingVariable("h", ah, bh, 1, 0.999975419740687, nodeCount));
+            return channel;
         }
 
-        /// <summary>
-        /// Leakage Channel
-        /// </summary>
-        
         public static IonChannel LeakageChannel(int nodeCount)
         {
-            /// <summary>
-            /// [S/m2] leak conductance per unit area, this is the leak conductance per unit area, it is used in this term
-            /// \f[\bar{g}_{l}(V-V_l)\f]
-            /// </summary>
-            double gl = 1.0E-4 * 1.0E4;  // S/m²
-            /// <summary>
-            /// [V] leak reversal potential
-            /// </summary>
-            double el = -70.0 * 1.0E-3;
-            return new IonChannel("Leakage Channel", gl, el);
+            return new IonChannel("Leakage Channel", 0.1 * 1.0E1, -70.0 * 1.0E-3);
         }
-            
 
-        /// <summary>
-        /// Calcium Channel
-        /// gCa = 0.0001e4, eCa = 120.0e-3
-        /// Rate equations taken from Pospischil et al., 2008
-        /// Conductance taken from Fig. 5, Model of intrinsically bursting cell
-        /// </summary>
         public static IonChannel CalciumChannel(int nodeCount)
         {
             double gca = 0.0001 * 1.0E4;
@@ -388,6 +268,177 @@ namespace C2M2.NeuronalDynamics.Simulation
             );
 
             return lowTCalciumChannel;
+        }
+
+        /// <summary>
+        /// This is \f$\alpha_n\f$ rate function, the rate functions take the form of
+        /// \f[
+        /// \frac{a_p(V-B_p)}{\exp(\frac{V-B_p}{C_p})-D_p}
+        /// \f]
+        /// the constants \f$a_p,B_p,C_p,D_p\f$ are manually coded in for this version of the simulation\n
+        /// TODO: come up with an implementation where the user can enter in their own parameters (Yale Neuron has this capability)
+        /// </summary>
+        /// <param name="V"></param> this is the input voltage
+        /// <returns>an</returns> this function returns the rate at the given voltage
+        private static Vector an(Vector V)
+        {
+            var V_arr = Vector.Build.DenseOfVector(V);
+            V_arr.Multiply(1.0E3, V_arr);
+            double Vt_scaled = 1.0E3 * Vt;
+
+            var d_alpha = V_arr - Vt_scaled - 15.0;
+            var alpha = Vector.Build.Dense(V.Count);
+
+            for (int i = 0; i < V.Count; i++)
+            {
+                double da = d_alpha[i];
+
+                /// L'hospital's rule for limit form when da is close to 0, 
+                /// this is to avoid numerical instability and NaN values
+                if (System.Math.Abs(da) < 1.0E-6)
+                {
+                    // limit form
+                    alpha[i] = 1.0E3 * -0.032 /
+                            ((-1.0 / 5.0) * System.Math.Exp(-da / 5.0));
+                }
+                else
+                {
+                    alpha[i] = 1.0E3 * -0.032 * da /
+                            (System.Math.Exp(-da / 5.0) - 1.0);
+                }
+            }
+
+            return alpha;
+        }
+        /// <summary>
+        /// This is \f$\beta_n\f$ rate function, the rate functions take the form of
+        /// \f[
+        /// \frac{a_p(V-B_p)}{\exp(\frac{V-B_p}{C_p})-D_p}
+        /// \f]
+        /// the constants \f$a_p,B_p,C_p,D_p\f$ are manually coded in for this version of the simulation\n
+        /// TODO: come up with an implementation where the user can enter in their own parameters (Yale Neuron has this capability)
+        /// </summary>
+        /// <param name="V"></param> this is the input voltage
+        /// <returns>bn</returns> this function returns the rate at the given voltage
+        private static Vector bn(Vector V)
+        {
+            Vector Vin = Vector.Build.DenseOfVector(V);
+            Vin.Multiply(1.0E3, Vin);
+            return (1.0E3) * (0.5) * ((10.0 - Vin + 1.0E3 * Vt) / 40.0).PointwiseExp();
+        }
+        /// <summary>
+        /// This is \f$\alpha_m\f$ rate function, the rate functions take the form of
+        /// \f[
+        /// \frac{a_p(V-B_p)}{\exp(\frac{V-B_p}{C_p})-D_p}
+        /// \f]
+        /// the constants \f$a_p,B_p,C_p,D_p\f$ are manually coded in for this version of the simulation\n
+        /// TODO: come up with an implementation where the user can enter in their own parameters (Yale Neuron has this capability)
+        /// </summary>
+        /// <param name="V"></param> this is the input voltage
+        /// <returns>am</returns> this function returns the rate at the given voltage
+        private static Vector am(Vector V)
+        {
+            var V_arr = Vector.Build.DenseOfVector(V);
+            V_arr.Multiply(1.0E3, V_arr);
+            double Vt_scaled = 1.0E3 * Vt;
+
+            var d_alpha = V_arr - Vt_scaled - 13.0;
+
+            var alpha = Vector.Build.Dense(V.Count);
+
+            for (int i = 0; i < V.Count; i++)
+            {
+                double da = d_alpha[i];
+
+                /// L'hospital's rule for limit form when da is close to 0, 
+                /// this is to avoid numerical instability and NaN values
+                if (System.Math.Abs(da) < 1.0E-6)
+                {
+                    // limit form
+                    alpha[i] = -1.0E3 * 0.32 /
+                            ((-1.0 / 4.0) * System.Math.Exp(-da / 4.0));
+                }
+                else
+                {
+                    alpha[i] = -1e3 * 0.32 * da /
+                            (System.Math.Exp(-da / 4.0) - 1.0);
+                }
+            }
+
+            return alpha;
+        }
+        /// <summary>
+        /// This is \f$\beta_m\f$ rate function, the rate functions take the form of
+        /// \f[
+        /// \frac{a_p(V-B_p)}{\exp(\frac{V-B_p}{C_p})-D_p}
+        /// \f]
+        /// the constants \f$a_p,B_p,C_p,D_p\f$ are manually coded in for this version of the simulation\n
+        /// TODO: come up with an implementation where the user can enter in their own parameters (Yale Neuron has this capability)
+        /// </summary>
+        /// <param name="V"></param> this is the input voltage
+        /// <returns>bm</returns> this function returns the rate at the given voltage
+        private static Vector bm(Vector V)
+        {
+            var V_arr = Vector.Build.DenseOfVector(V);
+            V_arr.Multiply(1.0E3, V_arr);
+            double Vt_scaled = 1.0E3 * Vt;
+
+            var d_beta = V_arr - Vt_scaled - 40.0;
+
+            var beta = Vector.Build.Dense(V.Count);
+
+            for (int i = 0; i < V.Count; i++)
+            {
+                double db = d_beta[i];
+
+                /// L'hospital's rule for limit form when da is close to 0, 
+                /// this is to avoid numerical instability and NaN values
+                if (System.Math.Abs(db) < 1.0E-6)
+                {
+                    // limit form
+                    beta[i] = 1.0E3 * 0.28 /
+                            ((1.0 / 5.0) * System.Math.Exp(db / 5.0));
+                }
+                else
+                {
+                    beta[i] = 1.0E3 * 0.28 * db /
+                            (System.Math.Exp(db / 5.0) - 1.0);
+                }
+            }
+
+            return beta;
+        }
+        /// <summary>
+        /// This is \f$\alpha_h\f$ rate function, the rate functions take the form of
+        /// \f[
+        /// \frac{a_p(V-B_p)}{\exp(\frac{V-B_p}{C_p})-D_p}
+        /// \f]
+        /// the constants \f$a_p,B_p,C_p,D_p\f$ are manually coded in for this version of the simulation\n
+        /// TODO: come up with an implementation where the user can enter in their own parameters (Yale Neuron has this capability)
+        /// </summary>
+        /// <param name="V"></param> this is the input voltage
+        /// <returns>ah</returns> this function returns the rate at the given voltage
+        private static Vector ah(Vector V)
+        {
+            Vector Vin = Vector.Build.DenseOfVector(V);
+            Vin.Multiply(1.0E3, Vin);
+            return (1.0E3) * (0.128) * ((17.0 - Vin + 1.0E3 * Vt) / 18.0).PointwiseExp();
+        }
+        /// <summary>
+        /// This is \f$\beta_h\f$ rate function, the rate functions take the form of
+        /// \f[
+        /// \frac{a_p(V-B_p)}{\exp(\frac{V-B_p}{C_p})-D_p}
+        /// \f]
+        /// the constants \f$a_p,B_p,C_p,D_p\f$ are manually coded in for this version of the simulation\n
+        /// TODO: come up with an implementation where the user can enter in their own parameters (Yale Neuron has this capability)
+        /// </summary>
+        /// <param name="V"></param> this is the input voltage
+        /// <returns>bh</returns> this function returns the rate at the given voltage
+        private static Vector bh(Vector V)
+        {
+            Vector Vin = Vector.Build.DenseOfVector(V);
+            Vin.Multiply(1.0E3, Vin);
+            return (1.0E3) * 4.0 / (((40.0 - Vin + 1.0E3 * Vt) / 5.0).PointwiseExp() + 1.0);
         }
     }
 }
