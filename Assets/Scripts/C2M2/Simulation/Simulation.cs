@@ -243,6 +243,7 @@ namespace C2M2.Simulation
                         solveStepSampler.End();
 
                         PostSolveStep(currentTimeStep);
+                        RecordStep();
 
                         currentTimeStep++;
                     }
@@ -285,6 +286,10 @@ namespace C2M2.Simulation
         /// <summary>
         /// Called on the solve thread after the simulation for loop is completed
         /// </summary>
+        /// <summary>
+        /// Called on the solve thread after every time step, for recording
+        /// </summary>
+        protected virtual void RecordStep() { }
         protected virtual void PostSolve() { Debug.Log("PostSolve"); }
         /// <summary>
         /// Stop current Solve thread

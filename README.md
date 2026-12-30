@@ -145,7 +145,7 @@ are used analogously throughout the project, as are the terms 'Index Trigger' an
 | (H) | Hold button down |
 
 ### Selecting a Cell
-<img src="https://i.imgur.com/LJcieiS.png" alt="cell previewer" width="55%" align="right">
+<img src="docs/images/cell_previewer.png" alt="cell previewer" width="55%" align="right">
 
 1. A cell previewer stands against the whiteboard near the window. It attempts to render the 1D mesh of any neuron `.vrn` cell file archives found in `StreamingAssets/NeuronalDynamics/Geometries`. Six example cells are included with this repo.
 2. Enable raycast mode. The hand with raycast mode enabled should be constantly pointing forward.
@@ -280,14 +280,17 @@ Development: The active beta, contains the latest features but at a higher risk 
 ## Changelog
 
 ### 2.7.0
-Contributors: [Maryam Amr](https://github.com/burntsushi4), [Zachary Miksis](https://zacharymiksis.com)
+Contributors: [Maryam Amr](https://github.com/burntsushi4), [Carlos Eckert](https://github.com/toucheLos), [Magdalena Rogalska](https://github.com/magdarogalska), [Zachary Miksis](https://zacharymiksis.com)
 
-- Added a Terminal view for synapses, with particles showing synaptic current.
-- Updated the neuron model and the default color scale.
+- Synapses now have a Terminal view, with particles showing synaptic current.
+- The neuron model and default color scale have been updated.
 - All cells can now be moved as a group in desktop mode.
 - Synaptic current now depends on the postsynaptic voltage.
-- Fixed changing synapse models, closing simulations with shared synapses, and saving and loading synapses.
-- Various stability and MacOS compatibility improvements.
+- Changing synapse models, closing simulations with shared synapses, and saving and loading synapses now work correctly.
+- Various stability and MacOS compatibility improvements made.
+- Ion channels can now be individually switched on or off, and include calcium, low-threshold calcium, and slow potassium channels (off by default).
+- Voltage data can now be recorded to a CSV file from graph panels.
+- The ruler and graph panels can be rescaled again.
 
 ### 2.6.1
 Contributors: [Adam Marx](https://github.com/Kelvrim), [Aidan Ross](https://github.com/aidanross430), [Zachary Miksis](https://zacharymiksis.com)

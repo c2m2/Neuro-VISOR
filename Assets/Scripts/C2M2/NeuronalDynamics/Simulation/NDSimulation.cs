@@ -356,7 +356,17 @@ namespace C2M2.NeuronalDynamics.Simulation {
         /// Requires derived classes to know how to make available one value for each 1D vertex
         /// </summary>
         /// <returns></returns>
-        public abstract double[] Get1DValues ();
+        public abstract double[] Get1DValues();
+
+        /// <summary>
+        /// Set while a recording is in progress
+        /// </summary>
+        public C2M2.Utils.CSVWriter csv = null;
+        protected override void RecordStep()
+        {
+            var writer = csv;
+            if ((object)writer != null) writer.WriteToCSV(1000 * GetSimulationTime(), Get1DValues());
+        }
         protected override void OnAwakePre()
         {
             UpdateGrid1D();

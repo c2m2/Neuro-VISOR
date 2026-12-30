@@ -22,6 +22,25 @@ namespace C2M2
         public double timeStep;
         public double endTime;
 
+        // Gating variables and ion channel settings
+        public GatingVariableData[] gates;
+        public ChannelData[] channels;
+
+        [System.Serializable]
+        public class GatingVariableData
+        {
+            public string name;
+            public double[] current;
+            public double[] previous;
+        }
+
+        [System.Serializable]
+        public class ChannelData
+        {
+            public string name;
+            public bool isActive;
+        }
+
         // Clamp data
         [System.Serializable]
         public struct ClampData

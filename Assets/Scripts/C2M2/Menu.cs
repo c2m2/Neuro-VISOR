@@ -148,6 +148,9 @@ namespace C2M2
                     data.Npre = sim.getNpre(); // Npre vector
                     data.Hpre = sim.getHpre(); // Hpre vector
 
+                    data.gates = sim.getGates();
+                    data.channels = sim.getChannels();
+
                     data.simID = sim.simID;
                     data.pos = sim.transform.position;
                     data.rotation = sim.transform.rotation;
@@ -296,6 +299,8 @@ namespace C2M2
                     gm.Mpre = data.Mpre;
                     gm.Npre = data.Npre;
                     gm.Hpre = data.Hpre;
+                    gm.gates = data.gates;
+                    gm.channels = data.channels;
 
                     GameObject go;
                     try

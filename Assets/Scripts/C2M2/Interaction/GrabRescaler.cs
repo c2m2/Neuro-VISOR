@@ -152,7 +152,8 @@ namespace C2M2.Interaction
             clampList = FindObjectsOfType<NeuronClamp>();
 
             // Check if the user is toggling the visibility of the pivotpoint object
-            VisibilityCheck();
+            // (the reset key is shared with ObjectRescaler, so ignore it while another object is being reset)
+            if (!ObjectRescaler.InUse) VisibilityCheck();
 
             // Desktop grab detection: right-click drag on the pivot ball to move all neurons
             if (!GameManager.instance.vrDeviceManager.VRActive)
@@ -188,7 +189,7 @@ namespace C2M2.Interaction
             {
                 SetNeuronParents(target);
                 pivot.transform.position = median;
-                if (ChangeScaler != 0) Rescale();
+                if (ChangeScaler != 0 && !ObjectRescaler.InUse) Rescale();
             }
             // If the pivotpoint object is grabbed (VR or desktop), reparent neurons for group movement
             if (IsGrabbed)

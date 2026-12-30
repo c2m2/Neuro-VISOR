@@ -64,56 +64,6 @@ namespace C2M2.NeuronalDynamics.Simulation
         /// </summary>
         private double cap = 1.0 * 1.0E-2;
         /// <summary>
-        /// [S/m2] potassium conductance per unit area, this is the Potassium conductance per unit area, it is used in this term
-        /// \f[\bar{g}_{K}n^4(V-V_k)\f]
-        /// where \f$n\f$ is the state variable, and \f$V_k\f$ is the reversal potential.
-        /// </summary>
-        private double gk = 6.0 * 1.0E1;
-        // private double gk = 36;
-        /// <summary>
-        /// [S/m2] sodium conductance per unit area, this is the Sodium conductance per unit area, it is used in this term
-        /// \f[\bar{g}_{Na}m^3h(V-V_{Na})\f]
-        /// where \f$m,h\f$ are the state variables, and \f$V_{Na}\f$ is the reversal potential for sodium.
-        /// </summary>
-        private double gna = 56.0 * 1.0E1;
-        
-        /// <summary>
-        /// [S/m2] leak conductance per unit area, this is the leak conductance per unit area, it is used in this term
-        /// \f[\bar{g}_{l}(V-V_l)\f]
-        /// \f$V_l\f$ is the leak reversal potential.
-        /// </summary>
-        private double gl = 0.1 * 1.0E1;
-        /// <summary>
-        /// [V] potassium reversal potential
-        /// </summary>
-        private double ek = -90.0 * 1.0E-3;
-
-        /// <summary>
-        /// [V] sodium reversal potential
-        /// </summary>
-        private double ena = 50.0 * 1.0E-3;
-
-        /// <summary>
-        /// [V] leak reversal potential
-        /// </summary>
-        private double el = -70.0 * 1.0E-3;
-        /// <summary>
-        /// [V] threshold voltage
-        /// </summary>
-        private static double Vt = -50.0 * 1.0E-3;
-        /// <summary>
-        /// [] potassium channel state probability, unitless
-        /// </summary>
-        private double ni = 0.0009648121738618698;
-        /// <summary>
-        /// [] sodium channel state probability, unitless
-        /// </summary>
-        private double mi = 0.00016423459289788037;
-        /// <summary>
-        /// [] sodium channel state probability, unitless  
-        /// </summary>
-        private double hi = 0.999975419740687;
-        /// <summary>
         /// These are the solution vectors for the voltage <code>U</code>
         /// the state <c>M</c>, state <c>N</c>, and state <c>H</c>
         /// </summary>
@@ -124,9 +74,13 @@ namespace C2M2.NeuronalDynamics.Simulation
         private Vector U_Active;
         /// <summary>
         /// These are the solution vectors for the voltage <code>U</code>
-        /// the state <c>M</c>, state <c>N</c>, and state <c>H</c>
+        /// the gating variable states at the current and previous time step, keyed by gating variable name (n, m, h, ...)
         /// </summary>
-        private Vector M, N, H;
+        private Dictionary<string, Vector> currentStates, previousStates;
+        /// <summary>
+        /// Every available ion channel; only those with IsActive set take part in the simulation
+        /// </summary>
+        public List<IonChannel> ionChannels { get; private set; }
         /// <summary>
         /// This is for the synaptic current. It contains:
         ///     [0]: The current at the active time step.
@@ -140,7 +94,7 @@ namespace C2M2.NeuronalDynamics.Simulation
         /// <summary>
         /// this is for storing previous states
         /// </summary>
-        private Vector Upre, Npre, Mpre, Hpre;
+        private Vector Upre;
         /// <summary>
         /// This is a vector the Reaction terms
         /// </summary>
@@ -154,7 +108,6 @@ namespace C2M2.NeuronalDynamics.Simulation
         /// </summary>
         private Vector tempState;
 
-        List<double> reactConst;                            //This is for passing the reaction function constants
         List<CoordinateStorage<double>> sparse_stencils;
         CompressedColumnStorage<double> r_csc;              //This is for the rhs sparse matrix
         CompressedColumnStorage<double> l_csc;              //This is for the lhs sparse matrix
@@ -324,17 +277,15 @@ namespace C2M2.NeuronalDynamics.Simulation
             GameManager g = GameManager.instance;
             // if loading, the values from file will be set in BuildVectors and Set1DValues
             if (!g.Loading) InitializeNeuronCell();
-            else BuildVectors(g.U, g.M, g.N, g.H, g.Upre, g.Mpre, g.Npre, g.Hpre);
+            else BuildVectors(g.U, g.M, g.N, g.H, g.Upre, g.Mpre, g.Npre, g.Hpre, g.gates, g.channels);
 
             ///<c>R</c> this is the reaction vector for the reaction solve
             R = Vector.Build.Dense(Neuron.nodes.Count);            
             
             tempState = Vector.Build.Dense(Neuron.nodes.Count, 0);
-            ///<c>reactConst</c> this is a small list for collecting the conductances and reversal potential which is sent to the reaction solve routine
-            reactConst = new List<double> { gk, gna, gl, ek, ena, el };
 
             /// this sets the target time step size
-            timeStep = SetTargetTimeStep(cap, 2 * Neuron.MaxRadius,2*Neuron.MinRadius, Neuron.TargetEdgeLength, gna, gk,gl, res, 1.0);
+            timeStep = SetTargetTimeStep(cap, 2 * Neuron.MaxRadius,2*Neuron.MinRadius, Neuron.TargetEdgeLength, Conductance("Sodium Channel"), Conductance("Potassium Channel"), Conductance("Leakage Channel"), res, 1.0);
             ///UnityEngine.Debug.Log("Target Time Step = " + timeStep);
 
             ///<c>List<CoordinateStorage<double>> sparse_stencils = makeSparseStencils(Neuron, res, cap, k);</c> Construct sparse RHS and LHS in coordinate storage format, no zeros are stored \n
@@ -357,7 +308,7 @@ namespace C2M2.NeuronalDynamics.Simulation
         protected override void SolveStep(int t)
         {
             R = U_Active.Clone();
-            explicitUpdate(R, Upre, reactF(reactConst, U_Active, N, M, H, cap), reactF(reactConst, Upre, Npre, Mpre, Hpre, cap), timeStep, 1);
+            explicitUpdate(R, Upre, reactF(ionChannels, U_Active, currentStates, cap), reactF(ionChannels, Upre, previousStates, cap), timeStep, 1);
 
             var Rsyn = Vector.Build.Dense(Neuron.nodes.Count, 0.0);
             explicitUpdate(Rsyn, Rsyn, Isyn[0], Isyn[1], timeStep, surfaceArea);
@@ -369,22 +320,19 @@ namespace C2M2.NeuronalDynamics.Simulation
             R.Add(Rsyn, R);
             SBDF_implicit_decomp.Solve(R.ToArray(), b);
 
-            tempState = N.Clone();
-            explicitUpdate(N, Npre, fS(N, an(U_Active), bn(U_Active), timeStep), fS(Npre, an(Upre), bn(Upre), timeStep), timeStep, 1);
-            Npre = tempState.Clone();
-
-            tempState = M.Clone();
-            explicitUpdate(M, Mpre, fS(M, am(U_Active), bm(U_Active), timeStep), fS(Mpre, am(Upre), bm(Upre), timeStep), timeStep, 1);
-            Mpre = tempState.Clone();
-
-            tempState = H.Clone();
-            explicitUpdate(H, Hpre, fS(H, ah(U_Active), bh(U_Active), timeStep), fS(Hpre, ah(Upre), bh(Upre), timeStep), timeStep, 1);
-            Hpre = tempState.Clone();
-
-            N.Map(x => System.Math.Max(0.0, System.Math.Min(1.0, x)), N);
-            M.Map(x => System.Math.Max(0.0, System.Math.Min(1.0, x)), M);
-            H.Map(x => System.Math.Max(0.0, System.Math.Min(1.0, x)), H);
-
+            foreach (IonChannel channel in ionChannels)
+            {
+                if (!channel.IsActive) continue;
+                foreach (GatingVariable gate in channel.GatingVariables)
+                {
+                    if (gate.IsInstant) continue;
+                    Vector state = currentStates[gate.Name], previous = previousStates[gate.Name];
+                    tempState = state.Clone();
+                    explicitUpdate(state, previous, fS(state, gate.Alpha(U_Active), gate.Beta(U_Active), timeStep), fS(previous, gate.Alpha(Upre), gate.Beta(Upre), timeStep), timeStep, 1);
+                    previousStates[gate.Name] = tempState.Clone();
+                    state.Map(x => System.Math.Max(0.0, System.Math.Min(1.0, x)), state);
+                }
+            }
 
             Upre = U_Active.Clone();
             U_Active.SetSubVector(0, Neuron.nodes.Count, Vector.Build.DenseOfArray(b));
@@ -469,9 +417,7 @@ namespace C2M2.NeuronalDynamics.Simulation
             }
             Upre = U_Active.Clone();
 
-            M = Vector.Build.Dense(Neuron.nodes.Count, mi);
-            N = Vector.Build.Dense(Neuron.nodes.Count, ni);
-            H = Vector.Build.Dense(Neuron.nodes.Count, hi);
+            InitializeIonChannels();
 
             Isyn = new List<Vector>();
             for (int i = 0; i < 2; i++)
@@ -482,12 +428,27 @@ namespace C2M2.NeuronalDynamics.Simulation
             }
             surfaceArea = Vector.Build.Dense(Neuron.nodes.Count, 0.0);
 
-            Mpre = M.Clone(); Npre = N.Clone(); Hpre = H.Clone();
-
             // Set color bar range directly on ColorLUT to bypass serialized field defaults
             ColorLUT.GlobalMin = -0.07f;   // -100 mV
             ColorLUT.GlobalMax = 0.05f;   //   50 mV
         }
+        /// <summary>
+        /// Creates every ion channel and the initial state of each of its gating variables
+        /// </summary>
+        private void InitializeIonChannels()
+        {
+            ionChannels = IonChannelModels.All(Neuron.nodes.Count);
+            currentStates = new Dictionary<string, Vector>();
+            previousStates = new Dictionary<string, Vector>();
+            foreach (GatingVariable gate in ionChannels.SelectMany(c => c.GatingVariables))
+            {
+                currentStates[gate.Name] = gate.CurrentState.Clone();
+                previousStates[gate.Name] = gate.PreviousState.Clone();
+            }
+        }
+
+        private double Conductance(string name) => ionChannels.First(c => c.Name == name).Conductance;
+
         /// <summary>
         /// This is for constructing the lhs and rhs of system matrix \n
         /// This will construct a HINES matrix (symmetric), it should be tridiagonal with some off
@@ -578,44 +539,24 @@ namespace C2M2.NeuronalDynamics.Simulation
         }
 
         /// <summary>
-        /// This is the reaction term of the HH equation which is defined by
-        /// \f[ r(V):=-\frac{\bar{g}_{K}}{C}n^4(V-V_k)-\frac{\bar{g}_{Na}}{C}m^3h(V-V_{Na})-\frac{\bar{g}_l}{C}(V-V_l) \f]
+        /// This is the reaction term, the negative sum over active channels of g * (gates) * (V - E), divided by capacitance
         /// </summary>
-        /// <param name="reactConst"></param> these are the conductances and reversal potentials defined by <c>List<double> reactConst = new List<double> { gk, gna, gl, ek, ena, el };</c>
-        /// <param name="V"></param> this is the voltage vector
-        /// <param name="NN"></param> this is the state vector n
-        /// <param name="MM"></param> this is the state vector m
-        /// <param name="HH"></param> this is the state vector h
-        /// <param name="cap"></param> this is the capacitance
-        /// <returns></returns>
-        private static Vector reactF(List<double> reactConst, Vector V, Vector NN, Vector MM, Vector HH, double cap)
+        private static Vector reactF(List<IonChannel> channels, Vector V, Dictionary<string, Vector> states, double cap)
         {
-            /// initialize the output vector and prod vector these will be used to assemble the different parts of the reaction calculation \n
-            /// <c>Vector output = Vector.Build.Dense(V.Count, 0.0);</c> initializes the output vector of length equation to number of entries in voltage vector, initialized to 0 \n
-            /// <c>Vector prod = Vector.Build.Dense(V.Count, 0.0);</c> initializes the product vector of length equation to number of entries in voltage vector, initialized to 0 \n
-            /// <c>double ek, ena, el, gk, gna, gl; </c> these are the conductances and reversal potentials that we need to assign using <c>reactConst</c> parameter that is sent \n
             Vector output = Vector.Build.Dense(V.Count, 0.0);
-            Vector prod = Vector.Build.Dense(V.Count, 0.0);
-            double ek, ena, el, gk, gna, gl;
-            /// this sets the constants for the conductances \n
-            /// <c>gk = reactConst[0]; gna = reactConst[1]; gl = reactConst[2];</c>
-            gk = reactConst[0]; gna = reactConst[1]; gl = reactConst[2];
-            /// this sets constants for reversal potentials \n
-            /// <c>ek = reactConst[3]; ena = reactConst[4]; el = reactConst[5];</c>
-            ek = reactConst[3]; ena = reactConst[4]; el = reactConst[5];
-            /// <c>output.Add(prod.Multiply(gk), output);</c> this adds current due to potassium
-            prod.SetSubVector(0, V.Count, NN.PointwisePower(4.0));
-            prod.SetSubVector(0, V.Count, (V.Subtract(ek)).PointwiseMultiply(prod));
-            output.Add(prod.Multiply(gk), output);
-            /// <c>output.Add(prod.Multiply(gna), output);</c> this adds current due to sodium
-            prod.SetSubVector(0, V.Count, MM.PointwisePower(3.0));
-            prod.SetSubVector(0, V.Count, HH.PointwiseMultiply(prod)); prod.SetSubVector(0, V.Count, (V.Subtract(ena)).PointwiseMultiply(prod));
-            output.Add(prod.Multiply(gna), output);
-            /// <c>output.Add((V.Subtract(el)).Multiply(gl), output);</c> this adds leak current
-            output.Add((V.Subtract(el)).Multiply(gl), output);
-            /// Return the negative of the total
+            foreach (IonChannel channel in channels)
+            {
+                if (!channel.IsActive) continue;
+                Vector prod = Vector.Build.Dense(V.Count, 1.0);
+                foreach (GatingVariable gate in channel.GatingVariables)
+                {
+                    Vector state = gate.IsInstant ? gate.Alpha(V) : states[gate.Name];
+                    prod = state.PointwisePower(gate.Exponent).PointwiseMultiply(prod);
+                }
+                prod = (V.Subtract(channel.ReversalPotential)).PointwiseMultiply(prod);
+                output.Add(prod.Multiply(channel.Conductance), output);
+            }
             output.Multiply(-1.0 / cap, output);
-
             return output;
         }
 
@@ -658,200 +599,59 @@ namespace C2M2.NeuronalDynamics.Simulation
             return System.Math.Max(dt / v, 1.0);
         }
        
-        /// <summary>
-        /// This is \f$\alpha_n\f$ rate function, the rate functions take the form of
-        /// \f[
-        /// \frac{a_p(V-B_p)}{\exp(\frac{V-B_p}{C_p})-D_p}
-        /// \f]
-        /// the constants \f$a_p,B_p,C_p,D_p\f$ are manually coded in for this version of the simulation\n
-        /// TODO: come up with an implementation where the user can enter in their own parameters (Yale Neuron has this capability)
-        /// </summary>
-        /// <param name="V"></param> this is the input voltage
-        /// <returns>an</returns> this function returns the rate at the given voltage
-        private static Vector an(Vector V)
-        {
-            var V_arr = Vector.Build.DenseOfVector(V);
-            V_arr.Multiply(1.0E3, V_arr);
-            double Vt_scaled = 1.0E3 * Vt;
-
-            var d_alpha = V_arr - Vt_scaled - 15.0;
-            var alpha = Vector.Build.Dense(V.Count);
-
-            for (int i = 0; i < V.Count; i++)
-            {
-                double da = d_alpha[i];
-
-                /// L'hospital's rule for limit form when da is close to 0, 
-                /// this is to avoid numerical instability and NaN values
-                if (System.Math.Abs(da) < 1.0E-6)
-                {
-                    // limit form
-                    alpha[i] = 1.0E3 * -0.032 /
-                            ((-1.0 / 5.0) * System.Math.Exp(-da / 5.0));
-                }
-                else
-                {
-                    alpha[i] = 1.0E3 * -0.032 * da /
-                            (System.Math.Exp(-da / 5.0) - 1.0);
-                }
-            }
-
-            return alpha;
-        }
-        /// <summary>
-        /// This is \f$\beta_n\f$ rate function, the rate functions take the form of
-        /// \f[
-        /// \frac{a_p(V-B_p)}{\exp(\frac{V-B_p}{C_p})-D_p}
-        /// \f]
-        /// the constants \f$a_p,B_p,C_p,D_p\f$ are manually coded in for this version of the simulation\n
-        /// TODO: come up with an implementation where the user can enter in their own parameters (Yale Neuron has this capability)
-        /// </summary>
-        /// <param name="V"></param> this is the input voltage
-        /// <returns>bn</returns> this function returns the rate at the given voltage
-        private static Vector bn(Vector V)
-        {
-            Vector Vin = Vector.Build.DenseOfVector(V);
-            Vin.Multiply(1.0E3, Vin);
-            return (1.0E3) * (0.5) * ((10.0 - Vin + 1.0E3 * Vt) / 40.0).PointwiseExp();
-        }
-        /// <summary>
-        /// This is \f$\alpha_m\f$ rate function, the rate functions take the form of
-        /// \f[
-        /// \frac{a_p(V-B_p)}{\exp(\frac{V-B_p}{C_p})-D_p}
-        /// \f]
-        /// the constants \f$a_p,B_p,C_p,D_p\f$ are manually coded in for this version of the simulation\n
-        /// TODO: come up with an implementation where the user can enter in their own parameters (Yale Neuron has this capability)
-        /// </summary>
-        /// <param name="V"></param> this is the input voltage
-        /// <returns>am</returns> this function returns the rate at the given voltage
-        private static Vector am(Vector V)
-        {
-            var V_arr = Vector.Build.DenseOfVector(V);
-            V_arr.Multiply(1.0E3, V_arr);
-            double Vt_scaled = 1.0E3 * Vt;
-
-            var d_alpha = V_arr - Vt_scaled - 13.0;
-
-            var alpha = Vector.Build.Dense(V.Count);
-
-            for (int i = 0; i < V.Count; i++)
-            {
-                double da = d_alpha[i];
-
-                /// L'hospital's rule for limit form when da is close to 0, 
-                /// this is to avoid numerical instability and NaN values
-                if (System.Math.Abs(da) < 1.0E-6)
-                {
-                    // limit form
-                    alpha[i] = -1.0E3 * 0.32 /
-                            ((-1.0 / 4.0) * System.Math.Exp(-da / 4.0));
-                }
-                else
-                {
-                    alpha[i] = -1e3 * 0.32 * da /
-                            (System.Math.Exp(-da / 4.0) - 1.0);
-                }
-            }
-
-            return alpha;
-        }
-        /// <summary>
-        /// This is \f$\beta_m\f$ rate function, the rate functions take the form of
-        /// \f[
-        /// \frac{a_p(V-B_p)}{\exp(\frac{V-B_p}{C_p})-D_p}
-        /// \f]
-        /// the constants \f$a_p,B_p,C_p,D_p\f$ are manually coded in for this version of the simulation\n
-        /// TODO: come up with an implementation where the user can enter in their own parameters (Yale Neuron has this capability)
-        /// </summary>
-        /// <param name="V"></param> this is the input voltage
-        /// <returns>bm</returns> this function returns the rate at the given voltage
-        private static Vector bm(Vector V)
-        {
-            var V_arr = Vector.Build.DenseOfVector(V);
-            V_arr.Multiply(1.0E3, V_arr);
-            double Vt_scaled = 1.0E3 * Vt;
-
-            var d_beta = V_arr - Vt_scaled - 40.0;
-
-            var beta = Vector.Build.Dense(V.Count);
-
-            for (int i = 0; i < V.Count; i++)
-            {
-                double db = d_beta[i];
-
-                /// L'hospital's rule for limit form when da is close to 0, 
-                /// this is to avoid numerical instability and NaN values
-                if (System.Math.Abs(db) < 1.0E-6)
-                {
-                    // limit form
-                    beta[i] = 1.0E3 * 0.28 /
-                            ((1.0 / 5.0) * System.Math.Exp(db / 5.0));
-                }
-                else
-                {
-                    beta[i] = 1.0E3 * 0.28 * db /
-                            (System.Math.Exp(db / 5.0) - 1.0);
-                }
-            }
-
-            return beta;
-        }
-        /// <summary>
-        /// This is \f$\alpha_h\f$ rate function, the rate functions take the form of
-        /// \f[
-        /// \frac{a_p(V-B_p)}{\exp(\frac{V-B_p}{C_p})-D_p}
-        /// \f]
-        /// the constants \f$a_p,B_p,C_p,D_p\f$ are manually coded in for this version of the simulation\n
-        /// TODO: come up with an implementation where the user can enter in their own parameters (Yale Neuron has this capability)
-        /// </summary>
-        /// <param name="V"></param> this is the input voltage
-        /// <returns>ah</returns> this function returns the rate at the given voltage
-        private static Vector ah(Vector V)
-        {
-            Vector Vin = Vector.Build.DenseOfVector(V);
-            Vin.Multiply(1.0E3, Vin);
-            return (1.0E3) * (0.128) * ((17.0 - Vin + 1.0E3 * Vt) / 18.0).PointwiseExp();
-        }
-        /// <summary>
-        /// This is \f$\beta_h\f$ rate function, the rate functions take the form of
-        /// \f[
-        /// \frac{a_p(V-B_p)}{\exp(\frac{V-B_p}{C_p})-D_p}
-        /// \f]
-        /// the constants \f$a_p,B_p,C_p,D_p\f$ are manually coded in for this version of the simulation\n
-        /// TODO: come up with an implementation where the user can enter in their own parameters (Yale Neuron has this capability)
-        /// </summary>
-        /// <param name="V"></param> this is the input voltage
-        /// <returns>bh</returns> this function returns the rate at the given voltage
-        private static Vector bh(Vector V)
-        {
-            Vector Vin = Vector.Build.DenseOfVector(V);
-            Vin.Multiply(1.0E3, Vin);
-            return (1.0E3) * 4.0 / (((40.0 - Vin + 1.0E3 * Vt) / 5.0).PointwiseExp() + 1.0);
-        }
-
         // used by save/load functions in Menu.cs
-        public double[] getM() { return M.AsArray(); }
-        public double[] getN() { return N.AsArray(); }
-        public double[] getH() { return H.AsArray(); }
+        public double[] getM() { return currentStates["m"].AsArray(); }
+        public double[] getN() { return currentStates["n"].AsArray(); }
+        public double[] getH() { return currentStates["h"].AsArray(); }
 
         public double[] getUpre() { return Upre.AsArray(); }
-        public double[] getMpre() { return Mpre.AsArray(); }
-        public double[] getNpre() { return Npre.AsArray(); }
-        public double[] getHpre() { return Hpre.AsArray(); }
+        public double[] getMpre() { return previousStates["m"].AsArray(); }
+        public double[] getNpre() { return previousStates["n"].AsArray(); }
+        public double[] getHpre() { return previousStates["h"].AsArray(); }
+
+        public CellData.GatingVariableData[] getGates()
+        {
+            return currentStates.Select(kvp => new CellData.GatingVariableData
+                { name = kvp.Key, current = kvp.Value.AsArray(), previous = previousStates[kvp.Key].AsArray() }).ToArray();
+        }
+        public CellData.ChannelData[] getChannels()
+        {
+            return ionChannels.Select(c => new CellData.ChannelData { name = c.Name, isActive = c.IsActive }).ToArray();
+        }
+
         public void BuildVectors(double[] u, double[] m, double[] n, double[] h,
-                                    double[] upre, double[] mpre, double[] npre, double[] hpre)
+                                    double[] upre, double[] mpre, double[] npre, double[] hpre,
+                                    CellData.GatingVariableData[] gates, CellData.ChannelData[] channels)
         {
             lock (visualizationValuesLock) U = Vector.Build.DenseOfArray(u);
             lock (visualizationValuesLock) U_Active = U.Clone();
             Upre = Vector.Build.DenseOfArray(upre);
 
-            M = Vector.Build.DenseOfArray(m);
-            N = Vector.Build.DenseOfArray(n);
-            H = Vector.Build.DenseOfArray(h);
+            InitializeIonChannels();
+            currentStates["m"] = Vector.Build.DenseOfArray(m);
+            currentStates["n"] = Vector.Build.DenseOfArray(n);
+            currentStates["h"] = Vector.Build.DenseOfArray(h);
+            previousStates["m"] = Vector.Build.DenseOfArray(mpre);
+            previousStates["n"] = Vector.Build.DenseOfArray(npre);
+            previousStates["h"] = Vector.Build.DenseOfArray(hpre);
 
-            Mpre = Vector.Build.DenseOfArray(mpre);
-            Npre = Vector.Build.DenseOfArray(npre);
-            Hpre = Vector.Build.DenseOfArray(hpre);
+            // files saved before ion channels were added have neither of these
+            if (gates != null)
+            {
+                foreach (CellData.GatingVariableData gate in gates)
+                {
+                    currentStates[gate.name] = Vector.Build.DenseOfArray(gate.current);
+                    previousStates[gate.name] = Vector.Build.DenseOfArray(gate.previous);
+                }
+            }
+            if (channels != null)
+            {
+                foreach (CellData.ChannelData saved in channels)
+                {
+                    IonChannel channel = ionChannels.FirstOrDefault(c => c.Name == saved.name);
+                    if (channel != null) channel.IsActive = saved.isActive;
+                }
+            }
 
             Isyn = new List<Vector>();
             for (int i = 0; i < 2; i++)

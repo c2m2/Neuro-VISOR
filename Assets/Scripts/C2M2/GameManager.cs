@@ -32,6 +32,8 @@ namespace C2M2
         public double[] Mpre;
         public double[] Npre;
         public double[] Hpre;
+        public CellData.GatingVariableData[] gates;
+        public CellData.ChannelData[] channels;
 
         // for loading a file
         private bool loading = false;
