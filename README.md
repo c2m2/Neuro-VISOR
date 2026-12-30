@@ -279,7 +279,7 @@ Development: The active beta, contains the latest features but at a higher risk 
 
 ## Changelog
 
-### 2.7.0
+### 2.7.1
 Contributors: [Maryam Amr](https://github.com/burntsushi4), [Carlos Eckert](https://github.com/toucheLos), [Magdalena Rogalska](https://github.com/magdarogalska), [Zachary Miksis](https://zacharymiksis.com)
 
 - Synapses now have a Terminal view, with particles showing synaptic current.
